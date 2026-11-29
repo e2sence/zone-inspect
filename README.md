@@ -96,6 +96,22 @@ ROADMAP.md             Development roadmap
 ./deploy/deploy.sh deploy
 ```
 
+## Model weights
+
+The neural engine uses fixed EfficientNet-B4 weights (78 MB, not stored in git).
+The app never downloads them: it reads `models/efficientnet_b4_rwightman-23ab8bcd.pth`
+next to the code, verifies its SHA-256, and otherwise falls back to the copy that
+older installs have in the torch download cache. `MODEL_WEIGHTS=/path/to/file`
+overrides both.
+
+```bash
+./run-fetch-model.sh          # on a machine with internet: download + verify
+./run-fetch-model.sh verify   # check the file already in models/
+```
+
+If the file is missing or wrong, the app logs the reason at startup and
+`/healthz` returns 503 with `"nn_weights": "missing or invalid"`.
+
 ## Configuration
 
 Sensitive files excluded from the repository:

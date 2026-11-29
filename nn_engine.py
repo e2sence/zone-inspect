@@ -12,6 +12,7 @@ Requires: torch >= 2.1, torchvision >= 0.16
 """
 
 import base64
+import hashlib
 import ssl
 import os
 
@@ -80,6 +81,57 @@ def _to_tensor(bgr_img, size=INPUT_SIZE):
 #  FEATURE EXTRACTOR
 # ═══════════════════════════════════════════════════════════════════════════════
 
+# The model weights are a fixed local file: the app never downloads them.
+# Scores and recipe thresholds depend on these exact weights, so the file is
+# pinned by its SHA-256 (torchvision's EfficientNet_B4_Weights.IMAGENET1K_V1).
+WEIGHTS_FILE = "efficientnet_b4_rwightman-23ab8bcd.pth"
+WEIGHTS_SHA256 = ("23ab8bcd5bdbef61a7a43b91adcad81f"
+                  "622fd7f36fb4935a569828d77888c44e")
+WEIGHTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
+
+
+class WeightsError(RuntimeError):
+    """The model weights file is missing or is not the expected file."""
+
+
+def _weights_candidates():
+    """Where the weights file may be, in order. MODEL_WEIGHTS, when set, is
+    the only place looked at."""
+    explicit = os.environ.get("MODEL_WEIGHTS", "").strip()
+    if explicit:
+        return [explicit]
+    return [os.path.join(WEIGHTS_DIR, WEIGHTS_FILE),
+            # where older installs already have it (torchvision's download cache)
+            os.path.join(torch.hub.get_dir(), "checkpoints", WEIGHTS_FILE)]
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def find_weights():
+    """Path of the verified weights file. Raises WeightsError if it is missing
+    or its checksum is wrong."""
+    candidates = _weights_candidates()
+    path = next((p for p in candidates if os.path.isfile(p)), None)
+    if path is None:
+        raise WeightsError(
+            "Model weights not found. Looked in: " + "; ".join(candidates)
+            + f". Put {WEIGHTS_FILE} into {WEIGHTS_DIR} (run-fetch-model.sh "
+            "downloads it on a machine with internet) or set MODEL_WEIGHTS "
+            "to the file's path.")
+    actual = _sha256(path)
+    if actual != WEIGHTS_SHA256:
+        raise WeightsError(
+            f"Model weights file {path} is damaged or is a different file: "
+            f"SHA-256 is {actual}, expected {WEIGHTS_SHA256}.")
+    return path
+
+
 class _MultiScaleExtractor(nn.Module):
     """
     EfficientNet-B4 backbone с извлечением промежуточных feature maps.
@@ -91,8 +143,10 @@ class _MultiScaleExtractor(nn.Module):
 
     def __init__(self):
         super().__init__()
-        weights = models.EfficientNet_B4_Weights.DEFAULT
-        backbone = models.efficientnet_b4(weights=weights)
+        backbone = models.efficientnet_b4(weights=None)
+        state = torch.load(find_weights(), map_location="cpu",
+                           weights_only=True)
+        backbone.load_state_dict(state)
         self.blocks = nn.ModuleList(list(backbone.features.children()))
         self.pool = nn.AdaptiveAvgPool2d(1)
 

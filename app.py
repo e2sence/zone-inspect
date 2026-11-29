@@ -79,7 +79,8 @@ try:
                            reference_sift, defect_preprocess,
                            estimate_homography,
                            extract_features, extract_features_batch,
-                           align_photo_to_ref, NN_DEVICE)
+                           align_photo_to_ref, NN_DEVICE,
+                           find_weights, WeightsError)
     import calibration as calibration_mod
     NN_AVAILABLE = True
 except ImportError:
@@ -120,8 +121,16 @@ def _inject_cache_bust():
     return dict(v=_CACHE_BUST)
 
 
+# The model itself loads on the first check; verify its weights file now so a
+# missing or damaged file shows up at startup (log + /healthz), not mid-shift.
+NN_WEIGHTS_ERROR = None
 if NN_AVAILABLE:
-    print(f"🧠 Neural engine: ON ({NN_DEVICE})")
+    try:
+        find_weights()
+        print(f"🧠 Neural engine: ON ({NN_DEVICE})")
+    except WeightsError as _e:
+        NN_WEIGHTS_ERROR = str(_e)
+        print(f"❌ Neural engine: zone checks will fail — {_e}")
 else:
     print("⚙️  Neural engine: OFF — using OpenCV fallback")
 
@@ -442,6 +451,9 @@ def healthz():
     503 when a configured dependency is down (e.g. MongoDB unreachable)."""
     checks = {"nn": NN_AVAILABLE}
     healthy = True
+    if NN_WEIGHTS_ERROR:
+        checks["nn_weights"] = "missing or invalid"
+        healthy = False
     if _os.environ.get("MONGODB_URI"):
         try:
             _mongo.admin.command("ping")

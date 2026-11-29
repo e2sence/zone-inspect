@@ -24,6 +24,7 @@ inspection_results/
 saved_templates/
 references/
 *.pt
+*.pth
 
 # IDE
 .vscode/
