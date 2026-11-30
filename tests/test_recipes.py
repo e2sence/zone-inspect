@@ -1,6 +1,7 @@
 """Recipe Studio: versions, samples, publish gates, recipe-owned strictness."""
 
 import io
+import json
 
 import cv2
 import numpy as np
@@ -676,6 +677,39 @@ class TestPhonePhotoWithSeveralZonesInFrame:
         first = send(shoot(board, self.BOTH, defect=True))
         assert first["zone"] == "A" and first["result"] in ("warn", "defect")
         assert send(shoot(board, self.BOTH, quality=88))["zone"] == "B"
+
+    def test_unmatched_photo_says_why_and_is_kept(self, recipe, authed_client):
+        from tests.conftest import FAKE_R2
+        tid, board = recipe
+        send = self._phone(authed_client, tid)
+        prefix = f"debug/unmatched/{tid}/"
+        before = {k for k in FAKE_R2 if k.startswith(prefix)}
+
+        # closer than the zone: only part of zone A is in the frame
+        part = send(shoot(board, {"x": 0.0, "y": 0.20, "w": 0.24, "h": 0.40}), zone_index=0)
+        assert part["matched"] is False
+        assert "in the frame" in part["hint"] and "A is only" in part["hint"]
+
+        # not this board at all
+        other = cv2.imencode(".jpg", make_board(seed=99))[1].tobytes()
+        lost = send(other, zone_index=0)
+        assert lost["matched"] is False and "Could not find this place" in lost["hint"]
+
+        # blurred beyond use
+        blurred = cv2.GaussianBlur(cv2.imdecode(np.frombuffer(shoot(board, self.BOTH), np.uint8), 1), (0, 0), 14)
+        soft = send(cv2.imencode(".jpg", blurred)[1].tobytes(), zone_index=0)
+        if not soft["matched"]:
+            assert "blurry" in soft["hint"]
+
+        kept = sorted(k for k in FAKE_R2 if k.startswith(prefix) and k not in before)
+        assert len([k for k in kept if k.endswith(".jpg")]) >= 2
+        meta = json.loads(FAKE_R2[next(k for k in kept if k.endswith(".json"))])
+        assert meta["expected_zone"] == 0 and meta["why"] in ("partly_in_frame", "not_aligned")
+        assert meta["recipe"] == tid and meta["size"][0] > 0
+        # a photo that is checked is not kept
+        n = len([k for k in FAKE_R2 if k.startswith(prefix)])
+        assert send(shoot(board, self.BOTH), zone_index=0)["matched"] is True
+        assert len([k for k in FAKE_R2 if k.startswith(prefix)]) == n
 
     def test_hint_is_ignored_when_that_zone_is_not_in_the_frame(self, recipe, authed_client):
         tid, board = recipe

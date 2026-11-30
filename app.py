@@ -1266,6 +1266,15 @@ def _check_zone_calibrated(s: dict, photo, from_mobile: bool, photo_path,
         "photo_b64": photo_b64,
         "mode": "calibrated",
     }
+    if res is None:
+        # Why no zone was checked — for the operator's hint and for diagnostics
+        result["align"] = {k: v for k, v in (_info or {}).items()}
+        if H is None:
+            result["why"] = "not_aligned"
+        else:
+            result["why"] = "partly_in_frame"
+            result["partly"] = {"zone": zones[best]["label"] if zones else "",
+                                "share": round(shares[best], 2) if shares else 0.0}
     if res is not None:
         verdict = {"ok": "OK ✅ — within the normal variation of the good samples",
                    "warn": "Warning ⚠️ — unusual area, check it",
@@ -4009,6 +4018,60 @@ def mobile_skip_board(token):
     return jsonify({"status": "ok", "saved": saved})
 
 
+UNMATCHED_KEEP = 60        # photos per recipe kept for diagnostics
+
+
+def _unmatched_hint(data: dict, img) -> str:
+    """One sentence for the operator: why this photo was not checked and what
+    to do. English, shown on the phone."""
+    quality = recipes_mod.photo_quality(img)
+    blurry = any(i.startswith(("Blurry", "Slightly soft")) for i in quality.get("issues", []))
+    why = data.get("why")
+    if why == "partly_in_frame":
+        p = data.get("partly") or {}
+        return (f"{p.get('zone') or 'The zone'} is only {round(100 * p.get('share', 0))}% in the frame — "
+                "move back a little so the whole zone is visible")
+    if blurry:
+        return "The photo is blurry — hold the phone steady, let it focus (not too close) and retake"
+    if why == "not_aligned":
+        return ("Could not find this place on the board — show a bit more of the board "
+                "around the zone and retake")
+    return "No zone recognised — retake"
+
+
+def _keep_unmatched(s: dict, img, expected, data: dict, hint: str):
+    """Keep a copy of a phone photo that matched no zone, with the reason, so
+    that such cases can be studied (R2: debug/unmatched/<recipe>/). The newest
+    UNMATCHED_KEEP per recipe are kept."""
+    try:
+        from datetime import datetime, timezone
+        tid = s.get("template_id") or "adhoc"
+        prefix = f"debug/unmatched/{tid}/"
+        name = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "_" + uuid.uuid4().hex[:6]
+        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        meta = {"recipe": tid, "recipe_version": s.get("template_version"),
+                "expected_zone": expected, "why": data.get("why"), "hint": hint,
+                "align": data.get("align"), "partly": data.get("partly"),
+                "zone_shares": data.get("all_scores"), "mode": data.get("mode", "reference"),
+                "size": [img.shape[1], img.shape[0]],
+                "quality": recipes_mod.photo_quality(img),
+                "serial": s.get("serial", ""), "operator": s.get("operator", "")}
+
+        def store():
+            try:
+                r2.upload_bytes(prefix + name + ".jpg", buf.tobytes(), "image/jpeg")
+                r2.upload_json(prefix + name + ".json", meta)
+                keys = sorted(k for k in r2.list_keys(prefix) if k.endswith(".jpg"))
+                for old in keys[:-UNMATCHED_KEEP]:
+                    r2.delete_key(old)
+                    r2.delete_key(old[:-4] + ".json")
+            except Exception:
+                app.logger.exception("Could not keep an unmatched photo")
+        _r2_pool.submit(store)
+    except Exception:
+        app.logger.exception("Could not keep an unmatched photo")
+
+
 @app.route("/api/mobile/<token>/zone_photo", methods=["POST"])
 def mobile_zone_photo(token):
     """Zone photo from the phone: checked right away. The verdict goes back to
@@ -4047,12 +4110,16 @@ def mobile_zone_photo(token):
     data = resp.get_json()
     if code != 200:
         return jsonify({"error": data.get("error", "Check failed")}), code
+    hint = None
+    if not data.get("matched"):
+        hint = _unmatched_hint(data, img)
+        _keep_unmatched(s, img, expected, data, hint)
     queue = mobile_photos.setdefault(sid, [])
     queue.append(data)
     while len(queue) > 30:      # desktop not polling: keep memory bounded
         queue.pop(0)
     defect = data.get("defect") or {}
-    return jsonify({"status": "ok", "matched": data.get("matched"),
+    return jsonify({"status": "ok", "matched": data.get("matched"), "hint": hint,
                     "zone": data.get("best_zone_label"),
                     "result": defect.get("status"), "verdict": defect.get("verdict"),
                     "checked_zones": data.get("checked_zones", []),

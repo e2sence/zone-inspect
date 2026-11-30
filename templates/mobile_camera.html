@@ -1194,7 +1194,7 @@
                     photosSent++;
                     if (d.matched) zonePinned = false;   // shot taken: move on to the next unchecked zone
                     document.getElementById('zone-photo-count').textContent = photosSent;
-                    if (!d.matched) showZoneResult(`Photo #${photosSent}: no zone recognised — retake`, 'err');
+                    if (!d.matched) showZoneResult(d.hint || `Photo #${photosSent}: no zone recognised — retake`, 'err');
                     else showZoneResult(`${d.zone}: ${(d.result || '').toUpperCase()}${d.verdict ? ' — ' + d.verdict : ''}`,
                         d.result === 'ok' ? 'ok' : 'err');
                     await pollProgress();
