@@ -236,6 +236,17 @@ def locate_box(box: dict, zones: list[dict]):
     return best, None
 
 
+ONLY_ZONE_MIN_IOU = 0.8
+
+
+def box_iou(a: dict, b: dict) -> float:
+    """Overlap of two boxes {x, y, w, h}: intersection over union, 0..1."""
+    ix = max(0.0, min(a["x"] + a["w"], b["x"] + b["w"]) - max(a["x"], b["x"]))
+    iy = max(0.0, min(a["y"] + a["h"], b["y"] + b["h"]) - max(a["y"], b["y"]))
+    union = a["w"] * a["h"] + b["w"] * b["h"] - ix * iy
+    return ix * iy / union if union > 0 else 0.0
+
+
 def derive_sample(sample: dict, version: dict) -> dict:
     """Sample as seen by a version: visible zones and defect locations computed
     against the version's reference and zones. `stale` = aligned to another
@@ -250,6 +261,14 @@ def derive_sample(sample: dict, version: dict) -> dict:
            zone_visibility(align["H"], (sample["width"], sample["height"]),
                            version.get("ref_size") or (1, 1), zones))
     out["visible_zones"] = [i for i, v in enumerate(vis) if v]
+    # A photo taken from a line inspection speaks only for the zone that was
+    # judged in it. That zone is remembered by its box, so it is still found
+    # after zones are reordered or renamed, and no longer counts if the zone
+    # was moved or resized.
+    only = sample.get("only_zones")
+    if only:
+        out["visible_zones"] = [i for i in out["visible_zones"]
+                                if any(box_iou(zones[i], g) >= ONLY_ZONE_MIN_IOU for g in only)]
     out["zones"] = {str(i): "ok" for i in out["visible_zones"]}
     defects = []
     for d in sample.get("defects", []):

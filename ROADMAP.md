@@ -18,6 +18,8 @@ published to the line by a lead.
 - Trial publishing: when only samples are missing (a new product with no defect
   boards yet), a lead can put the recipe on the line with a reason. It is marked
   "trial" for operators, in results and in the line-system log.
+- Good samples from the line: zone photos of saved inspections that ended up OK
+  (calculated, or accepted by the operator) can be added to a draft by the lead.
 - Photo quality check (sharpness, exposure, resolution) for the reference and for every sample.
 - Operators see published recipes only; strictness comes from the recipe.
 
@@ -29,6 +31,12 @@ Was "Calibration Mode" in the old plan (phases 1–3 and auto-sensitivity).
 - Suspect good samples are pointed out.
 - Viewpoint is measured relative to the good samples; a live hint on the phone
   viewfinder keeps the operator within it.
+
+### Photo alignment
+- A photo the strict test rejects gets a second chance with a method that copes
+  with boards full of identical parts and with closer shots.
+- Still weak: shots two to three times closer than the reference. They need a
+  close-up reference per zone (see Later).
 
 ### Phone inspection
 - A zone is checked as soon as its photo is uploaded; the camera stays open between shots.
@@ -89,6 +97,12 @@ Expected to be 30–40% faster on CPU. Postponed: calibration models are built
 from B4 features, so every published recipe would have to be recalibrated and
 re-checked against its defect samples. Worth doing when check time becomes the
 bottleneck, and with a migration plan for existing recipes.
+
+### Close-up reference per zone
+Operators get a sharper picture by holding the phone closer, but a photo is
+aligned against the whole-board reference, where a zone is only a few hundred
+pixels wide. A close-up reference per zone (or aligning against close-up good
+samples) would make such shots work. Needs real close-up photos to design against.
 
 ### Calibration confidence in the API
 Return how well a recipe is calibrated (`calibration_confidence`) with results,

@@ -611,6 +611,24 @@
                             in the version list. Fewer than 3 different good boards and samples shot from an unusual
                             angle are warnings. A lead publishes on their own once nothing blocks; an admin may publish
                             with unmet requirements.</p>
+                        <h4>Good samples from the line</h4>
+                        <p>Every saved inspection keeps the photo of each zone. In step 4 the block
+                            <span class="kw">From the line</span> lists the zone photos that ended up OK — calculated
+                            OK, or shown as a warning or defect and accepted by the operator — and adds the ones you
+                            choose to the draft as good samples. This is how a recipe published with few samples
+                            learns what normal looks like in production, and stops raising the same false alarms.</p>
+                        <ul>
+                            <li>Review before adding: a photo marked <span class="kw">was defect</span> or
+                                <span class="kw">was warn</span> was accepted by an operator. If that was a mistake,
+                                untick it — whatever is added is learned as normal.</li>
+                            <li>Each photo counts only for the zone it was checked for, even when other zones are in
+                                the frame. If that zone is later moved or resized, the photo no longer counts.</li>
+                            <li>The board's serial number becomes the sample's board. The phone is not known, so
+                                these samples do not count towards the two-phone rule.</li>
+                            <li>Recalibrate in step 6 afterwards, then publish the new version.</li>
+                        </ul>
+                        <p>Samples that could not be aligned to the reference are not counted. Step 4 offers
+                            <span class="kw">Try to align again</span> for them.</p>
                         <h4>Trial publishing</h4>
                         <p>A new product often has no defect boards yet and only a few good ones. When the only
                             thing missing is samples, step 7 offers <span class="kw">Publish as trial</span>: the lead
@@ -1492,6 +1510,26 @@ key = apk_...
                             версией и видна в списке версий. Меньше 3 разных исправных плат и образцы, снятые с необычного
                             ракурса, — предупреждения. Ведущий публикует сам, когда ничего не блокирует; админ может
                             опубликовать и с невыполненными требованиями.</p>
+                        <h4>Хорошие образцы с линии</h4>
+                        <p>Каждая сохранённая проверка хранит фото каждой зоны. На шаге 4 блок
+                            <span class="kw">From the line</span> показывает фото зон, признанных годными — системой
+                            или оператором, который принял предупреждение или дефект, — и добавляет выбранные в
+                            черновик как хорошие образцы. Так рецепт, опубликованный с малым числом образцов,
+                            узнаёт, как выглядит норма на производстве, и перестаёт выдавать одни и те же ложные
+                            срабатывания.</p>
+                        <ul>
+                            <li>Просмотрите перед добавлением: фото с пометкой <span class="kw">was defect</span> или
+                                <span class="kw">was warn</span> принял оператор. Если это была ошибка, снимите
+                                галочку — всё добавленное будет считаться нормой.</li>
+                            <li>Каждое фото учитывается только для той зоны, для которой его проверяли, даже если в
+                                кадре есть другие зоны. Если эту зону потом передвинуть или изменить её размер, фото
+                                перестаёт учитываться.</li>
+                            <li>Серийный номер платы становится платой образца. Телефон неизвестен, поэтому такие
+                                образцы не идут в зачёт правила двух телефонов.</li>
+                            <li>После добавления перекалибруйте на шаге 6 и опубликуйте новую версию.</li>
+                        </ul>
+                        <p>Образцы, которые не удалось выровнять по эталону, не учитываются. Для них на шаге 4
+                            есть кнопка <span class="kw">Try to align again</span>.</p>
                         <h4>Пробная публикация</h4>
                         <p>У нового изделия часто ещё нет плат с дефектами и мало исправных. Когда не хватает
                             только образцов, на шаге 7 появляется кнопка <span class="kw">Publish as trial</span>:

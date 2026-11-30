@@ -3077,7 +3077,7 @@ def _align_sample(tid: str, version: dict, img) -> dict:
 
 
 def _store_sample(tid: str, version: dict, data: bytes, kind: str,
-                  device: str, board: str, source: str) -> dict:
+                  device: str, board: str, source: str, extra: dict | None = None) -> dict:
     img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         raise ValueError("Failed to read image")
@@ -3096,6 +3096,7 @@ def _store_sample(tid: str, version: dict, data: bytes, kind: str,
         "align": _align_sample(tid, version, img),
         "defects": [], "excluded": False,
     }
+    doc.update(extra or {})
     _samples_col.insert_one(dict(doc))
     return recipes_mod.derive_sample(doc, version)
 
@@ -3149,6 +3150,139 @@ def studio_list_samples(tid):
         return jsonify({"samples": []})
     kind = _sample_kind(request.args.get("kind"))
     return jsonify({"samples": _derived_samples(tid, version, kind)})
+
+
+# ─── Samples from the line ───────────────────────────────────────────────────
+# Zone photos of saved inspections where the zone ended up OK — calculated so,
+# or accepted by the operator — can be added to the draft as good samples.
+# This is how a recipe published with few samples learns what normal looks
+# like on the line. A lead adds them: a wrongly accepted defect would
+# otherwise be learned as normal.
+
+LINE_SAMPLES_MAX = 60       # per request: each photo is aligned on arrival
+
+
+def _line_candidates(tid: str, draft: dict) -> list[dict]:
+    zones = draft.get("zones") or []
+    taken = {(s["line"]["result_id"], s["line"]["zone"])
+             for s in _samples_col.find({"recipe_id": tid, "line": {"$exists": True}},
+                                        {"_id": 0, "line": 1})}
+    versions = {}                  # version number → its zones, as inspected
+    out = []
+    for r in _results_col.find({"template_id": tid}, {"_id": 0}).sort("timestamp", -1):
+        ver = r.get("recipe_version")
+        if ver not in versions:
+            vdoc = _version_doc(tid, ver) if ver is not None else None
+            versions[ver] = (vdoc or {}).get("zones") or []
+        vzones = versions[ver]
+        for i, z in enumerate(r.get("zones") or []):
+            if (z.get("image") != f"zone_{i}.jpg" or _zone_effective_status(z) != "ok"
+                    or i >= len(vzones)):
+                continue
+            box = {k: vzones[i][k] for k in ("x", "y", "w", "h")}
+            # the zone of the draft this photo would count for, if it still exists
+            match = next((j for j, dz in enumerate(zones)
+                          if recipes_mod.box_iou(dz, box) >= recipes_mod.ONLY_ZONE_MIN_IOU), None)
+            calculated = z.get("status", "unchecked")
+            sub_decided = any(sz.get("user_decision") for sz in z.get("subzones") or [])
+            out.append({
+                "result_id": r["result_id"], "zone": i, "box": box,
+                "zone_label": zones[match]["label"] if match is not None else z.get("label", ""),
+                "draft_zone": match,
+                "serial": r.get("serial", ""), "operator": r.get("operator", ""),
+                "timestamp": r.get("timestamp", ""), "recipe_version": ver,
+                "calculated": calculated,
+                "accepted_by_operator": bool(z.get("user_decision")) or (sub_decided and calculated != "ok"),
+                "image": f"/api/recipes/{tid}/line_samples/image?result_id={r['result_id']}&zone={i}",
+                "image_file": z["image"],
+                "added": (r["result_id"], i) in taken,
+            })
+    return out
+
+
+@app.route("/api/recipes/<tid>/line_samples", methods=["GET"])
+def studio_line_candidates(tid):
+    """Zone photos from saved inspections that can become good samples."""
+    err = _studio_guard()
+    if err:
+        return err
+    if not _recipe_or_404(tid):
+        return jsonify({"error": "Recipe not found"}), 404
+    draft = _draft_of(tid)
+    if not draft:
+        return jsonify({"error": "No draft"}), 404
+    cands = [c for c in _line_candidates(tid, draft) if c["draft_zone"] is not None]
+    for c in cands:
+        c.pop("box"), c.pop("image_file")
+    return jsonify({"candidates": cands,
+                    "new": sum(1 for c in cands if not c["added"]),
+                    "max_per_request": LINE_SAMPLES_MAX})
+
+
+@app.route("/api/recipes/<tid>/line_samples/image")
+def studio_line_candidate_image(tid):
+    """Photo of one candidate. Access follows the recipe, not the group of
+    whoever saved the inspection."""
+    import re
+    err = _studio_guard()
+    if err:
+        return err
+    if not _recipe_or_404(tid):
+        return jsonify({"error": "Recipe not found"}), 404
+    rid = request.args.get("result_id", "")
+    zone = request.args.get("zone", type=int)
+    if not re.match(r'^[a-zA-Z0-9_\-]+$', rid) or zone is None or zone < 0:
+        return jsonify({"error": "invalid"}), 400
+    if not _results_col.find_one({"result_id": rid, "template_id": tid}, {"_id": 1}):
+        return jsonify({"error": "not found"}), 404
+    data = r2.download_bytes(f"results/{rid}/zone_{zone}.jpg")
+    if not data:
+        return jsonify({"error": "not found"}), 404
+    return send_file(io.BytesIO(data), mimetype="image/jpeg")
+
+
+@app.route("/api/recipes/<tid>/line_samples", methods=["POST"])
+def studio_add_line_samples(tid):
+    """Add the chosen line photos to the draft as good samples.
+    Body: {"items": [{"result_id": ..., "zone": N}, ...]}."""
+    err = _studio_guard()
+    if err:
+        return err
+    if not _recipe_or_404(tid):
+        return jsonify({"error": "Recipe not found"}), 404
+    draft = _draft_of(tid)
+    if not draft:
+        return jsonify({"error": "No draft"}), 404
+    body = request.get_json(silent=True) or {}
+    wanted = {(str(it.get("result_id")), it.get("zone")) for it in body.get("items") or []
+              if isinstance(it, dict)}
+    if not wanted:
+        return jsonify({"error": "Nothing selected"}), 400
+    chosen = [c for c in _line_candidates(tid, draft)
+              if (c["result_id"], c["zone"]) in wanted
+              and c["draft_zone"] is not None and not c["added"]]
+    left = max(0, len(chosen) - LINE_SAMPLES_MAX)
+    added = unaligned = missing = 0
+    for c in chosen[:LINE_SAMPLES_MAX]:
+        data = r2.download_bytes(f"results/{c['result_id']}/{c['image_file']}")
+        if not data:
+            missing += 1
+            continue
+        try:
+            board = "" if c["serial"].lower() == "unrecognized" else c["serial"]
+            s = _store_sample(tid, draft, data, "good", "", board, "line", extra={
+                "only_zones": [c["box"]],
+                "line": {"result_id": c["result_id"], "zone": c["zone"],
+                         "serial": c["serial"], "operator": c["operator"],
+                         "inspected_at": c["timestamp"], "calculated": c["calculated"],
+                         "accepted_by_operator": c["accepted_by_operator"]}})
+        except ValueError:
+            missing += 1
+            continue
+        added += 1
+        unaligned += not s["aligned"]
+    return jsonify({"status": "ok", "added": added, "not_aligned": unaligned,
+                    "missing": missing, "left": left, **_draft_state(tid, draft)})
 
 
 def _sample_or_404(sample_id: str):
@@ -3289,7 +3423,8 @@ def studio_delete_sample(sample_id):
 
 @app.route("/api/recipes/<tid>/samples/realign", methods=["POST"])
 def studio_realign_samples(tid):
-    """Re-align samples made against an older reference image."""
+    """Align again the samples made against an older reference image and the
+    ones that could not be aligned (the alignment may have improved since)."""
     err = _studio_guard()
     if err:
         return err
@@ -3300,7 +3435,8 @@ def studio_realign_samples(tid):
         return jsonify({"error": "No draft"}), 404
     n = 0
     for s in _samples_col.find({"recipe_id": tid}, {"_id": 0}):
-        if (s.get("align") or {}).get("ref_image") == draft.get("ref_image"):
+        align = s.get("align") or {}
+        if align.get("ref_image") == draft.get("ref_image") and align.get("H"):
             continue
         data = r2.download_bytes(s["photo_key"])
         img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
@@ -3423,7 +3559,8 @@ def _guide_release():
 def _guide(ref_img, ref_sift, zones, views, frame) -> dict:
     """Caller holds the slot (_guide_take); released here."""
     try:
-        H, _ = estimate_homography(ref_img, frame, ref_sift, nfeatures=1500)
+        # robust=False: live hints must stay fast; the photo itself gets the second chance
+        H, _ = estimate_homography(ref_img, frame, ref_sift, nfeatures=1500, robust=False)
     finally:
         _guide_release()
     if H is None:

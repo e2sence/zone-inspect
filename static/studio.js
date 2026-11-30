@@ -16,6 +16,8 @@
     let rec = null;        // recipe header + versions
     let draft = null;      // draft version (with summary/check)
     let samples = [];
+    let lineCands = null;      // zone photos from saved inspections (null = not loaded)
+    let lineOpen = false;
     let step = 1;
     let zonesDirty = false;
     let pollTimer = null;
@@ -110,6 +112,7 @@
     // ─── Recipe ──────────────────────────────────────────────────────────
     async function openRecipe(id, startStep) {
         stopPoll();
+        lineCands = null; lineOpen = false;
         try {
             rec = await api(`/api/recipes/${id}`);
         } catch (e) { toast(e.message, 'error'); return; }
@@ -385,6 +388,8 @@
             .map(z => `${esc(z.label)}${z.smallest.name !== 'zone' ? ' / ' + esc(z.smallest.name) : ''} ≈ ${z.smallest.px_in_photos} px`);
         const stale = s.stale ? `<div class="st-confirm">${s.stale} sample(s) were aligned to an older reference and are not counted.
             <button class="btn btn-sm" data-realign>Re-align now</button></div>` : '';
+        const unaligned = !s.stale && s.unaligned ? `<div class="st-confirm">${s.unaligned} sample(s) could not be aligned to the reference and are not counted.
+            <button class="btn btn-sm" data-realign>Try to align again</button></div>` : '';
         const intro = good
             ? `Photograph known-good boards the way operators will: hand-held, normal light, from a consistent
                position and angle, with at least 2 different phones and 3+ boards. Each photo is aligned to the
@@ -414,7 +419,8 @@
                         ${good ? `<span class="st-muted">· boards: ${s.boards.length}</span>` : ''}</div>
                 </div>
             </div>
-            ${stale}
+            ${stale}${unaligned}
+            ${good ? '<div data-line></div>' : ''}
             <div class="st-row st-between" style="margin:12px 0 6px"><span class="st-muted">${list.length} photo(s)</span>
                 <button class="btn btn-sm" data-next>${good ? 'Next: defect samples' : 'Next: publish'}</button></div>
             <div class="st-thumbs">${list.map(sampleCard).join('') || '<p class="st-muted">No photos yet.</p>'}</div>
@@ -428,6 +434,89 @@
         el.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => sampleAction(b)));
         const dev = el.querySelector('[data-device]');
         try { dev.value = localStorage.getItem('zi_studio_device') || ''; } catch (e) { /* ignore */ }
+        if (good) renderLine(el.querySelector('[data-line]'));
+    }
+
+    // Good samples from the line: zone photos of saved inspections that ended up OK
+    async function loadLine() {
+        try { lineCands = (await api(`/api/recipes/${rec.id}/line_samples`)).candidates; }
+        catch (e) { lineCands = []; }
+    }
+
+    function renderLine(box) {
+        if (!box) return;
+        if (lineCands === null) {
+            const id = rec.id;
+            loadLine().then(() => { if (rec && rec.id === id) renderLine(document.querySelector('[data-line]')); });
+            return;
+        }
+        const fresh = lineCands.filter(c => !c.added);
+        if (!lineCands.length) { box.innerHTML = ''; return; }
+        const accepted = fresh.filter(c => c.accepted_by_operator).length;
+        const head = `<div class="st-confirm" style="border-color:var(--accent);background:var(--accent-dim)">
+            <span><b>From the line:</b> ${fresh.length ? `${fresh.length} zone photo(s) from saved inspections ended up OK
+                (${accepted} accepted by an operator, ${fresh.length - accepted} calculated OK) and can become good samples.`
+                : `all ${lineCands.length} OK zone photo(s) from saved inspections are already added.`}</span>
+            ${fresh.length ? `<button class="btn btn-sm" data-line-toggle>${lineOpen ? 'Hide' : 'Review and add'}</button>` : ''}</div>`;
+        if (!lineOpen || !fresh.length) {
+            box.innerHTML = head;
+        } else {
+            box.innerHTML = head + `
+                <p class="st-hint" style="margin:8px 0">Untick anything that is not a good board: what you add here is learned as normal.
+                    Each photo counts only for the zone it was checked for. Recalibrate in step 6 afterwards.</p>
+                <div class="st-row" style="margin-bottom:8px">
+                    <button class="btn btn-sm btn-outline" data-line-all>Select all</button>
+                    <button class="btn btn-sm btn-outline" data-line-none>Select none</button>
+                    <button class="btn btn-sm" data-line-add></button></div>
+                <div class="st-thumbs">${fresh.map((c, i) => `
+                    <div class="st-thumb">
+                        <img src="${esc(c.image)}" data-zoom="${esc(c.image)}" loading="lazy" alt="Inspection photo"
+                            data-caption="${esc(c.zone_label)} · ${esc(c.serial || 'no serial')} · ${esc(fmtDate(c.timestamp))}">
+                        <div class="meta"><div class="chips"><span class="chip ok">${esc(c.zone_label)}</span>
+                            ${c.accepted_by_operator ? `<span class="chip warn" title="Calculated ${esc(c.calculated)}; the operator decided it is OK">was ${esc(c.calculated)}</span>` : ''}</div>
+                            <span class="st-muted">${esc(c.serial || 'no serial')}</span>
+                            <span class="st-muted">${esc(fmtDate(c.timestamp))}${c.operator ? ' · ' + esc(c.operator) : ''}</span>
+                            <label class="st-row" style="cursor:pointer"><input type="checkbox" data-line-pick="${i}" checked> add</label></div>
+                    </div>`).join('')}</div>`;
+            const picks = () => [...box.querySelectorAll('[data-line-pick]')];
+            const addBtn = box.querySelector('[data-line-add]');
+            const count = () => {
+                const n = picks().filter(p => p.checked).length;
+                addBtn.textContent = `Add ${n} as good sample(s)`;
+                addBtn.disabled = !n;
+            };
+            picks().forEach(p => p.addEventListener('change', count));
+            box.querySelector('[data-line-all]').addEventListener('click', () => { picks().forEach(p => { p.checked = true; }); count(); });
+            box.querySelector('[data-line-none]').addEventListener('click', () => { picks().forEach(p => { p.checked = false; }); count(); });
+            addBtn.addEventListener('click', () => addLine(picks().filter(p => p.checked).map(p => fresh[+p.dataset.linePick]), addBtn));
+            count();
+        }
+        const tg = box.querySelector('[data-line-toggle]');
+        if (tg) tg.addEventListener('click', () => { lineOpen = !lineOpen; renderLine(box); });
+    }
+
+    async function addLine(items, btn) {
+        btn.disabled = true;
+        let added = 0, notAligned = 0, rest = items.map(c => ({ result_id: c.result_id, zone: c.zone }));
+        try {
+            // The server takes a limited number per request (each photo is aligned on arrival)
+            while (rest.length) {
+                toast(`Adding ${rest.length} photo(s) from the line…`, 'info');
+                const d = await api(`/api/recipes/${rec.id}/line_samples`, { method: 'POST', json: { items: rest } });
+                applyState(d);
+                added += d.added; notAligned += d.not_aligned;
+                if (!d.left || !d.added) break;
+                await loadLine();
+                const still = new Set(lineCands.filter(c => !c.added).map(c => c.result_id + '/' + c.zone));
+                rest = rest.filter(it => still.has(it.result_id + '/' + it.zone));
+            }
+            toast(notAligned ? `${added} added, ${notAligned} of them could not be aligned` : `${added} added — recalibrate in step 6`,
+                notAligned ? 'warn' : 'success');
+        } catch (e) { toast(e.message, 'error'); }
+        lineOpen = false;
+        await loadLine();
+        await refreshSamples();
+        renderAll();
     }
 
     // Short label for the first quality issue (full text in the tooltip)
@@ -457,7 +546,7 @@
             <img src="/api/samples/${esc(x.id)}/image?size=thumb" data-zoom="/api/samples/${esc(x.id)}/image?size=view"
                 data-caption="${esc(x.kind)} · ${esc(x.device || '')}${x.board ? ' · board ' + esc(x.board) : ''}" alt="Sample photo" loading="lazy">
             <div class="meta"><div class="chips">${chips.join('')}</div>
-                <span class="st-muted">${esc(x.device || 'phone not named')}${x.board ? ' · board ' + esc(x.board) : ''}</span></div>
+                <span class="st-muted">${x.source === 'line' ? 'from the line' : esc(x.device || 'phone not named')}${x.board ? ' · board ' + esc(x.board) : ''}</span></div>
             <div class="acts">
                 ${x.kind === 'defect' ? `<button data-act="label" data-id="${esc(x.id)}">Label</button>` : ''}
                 <button data-act="exclude" data-id="${esc(x.id)}" title="${x.excluded ? 'Count this photo again' : 'Keep the photo but do not count it'}">${x.excluded ? 'Include' : 'Exclude'}</button>

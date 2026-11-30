@@ -388,47 +388,169 @@ def align_photo_to_ref(ref_img: np.ndarray, photo: np.ndarray, ref_sift=None):
     return cv2.warpPerspective(photo, M_full, (rw, rh))
 
 
-def estimate_homography(ref_img: np.ndarray, photo: np.ndarray, ref_sift=None, nfeatures: int = 5000):
-    """Homography photo → reference (full resolution) used by
-    align_photo_to_ref. Returns (M or None, info dict with match stats).
-    Fewer photo features (nfeatures) for fast, coarser live hints."""
-    ph, pw = photo.shape[:2]
-    p_scale = min(_ALIGN_MAX_DIM / max(ph, pw), 1.0)
-    pts1, des1, r_scale = ref_sift if ref_sift is not None else reference_sift(ref_img)
+# A second-chance alignment is accepted only with this many consistent points.
+# Measured on real photos of a board full of identical connectors: every
+# grossly wrong alignment had fewer than 30, 95% of the right ones 40 or more.
+ROBUST_MIN_INLIERS = 35
+_GUIDED_RADIUS = 12.0          # px in the downscaled photo
+_GUIDED_MAX_DESC_DIST = 250.0  # SIFT descriptor distance
 
+
+def _photo_sift(photo: np.ndarray, max_dim: int, nfeatures: int):
+    ph, pw = photo.shape[:2]
+    p_scale = min(max_dim / max(ph, pw), 1.0)
     photo_small = cv2.resize(photo, None, fx=p_scale, fy=p_scale)
     clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
     photo_gray = clahe.apply(cv2.cvtColor(photo_small, cv2.COLOR_BGR2GRAY))
+    kp2, des2 = cv2.SIFT_create(nfeatures=nfeatures).detectAndCompute(photo_gray, None)
+    pts2 = np.float32([k.pt for k in kp2]).reshape(-1, 2)
+    return pts2, des2, p_scale, photo_gray.shape[:2]
 
-    sift = cv2.SIFT_create(nfeatures=nfeatures)
-    kp2, des2 = sift.detectAndCompute(photo_gray, None)
+
+def _plausible(M_full, photo_shape, ref_shape) -> bool:
+    """The photo outline, drawn on the reference, must be a convex quad of a
+    believable size. A wrong homography usually folds or collapses it — the
+    strict test alone once "aligned" a photo of a different board that way.
+    The size limits are wide: from a close shot of one small part to a board
+    that fills a small part of the photo."""
+    h, w = photo_shape[:2]
+    rh, rw = ref_shape[:2]
+    quad = cv2.perspectiveTransform(
+        np.float32([[0, 0], [w, 0], [w, h], [0, h]]).reshape(-1, 1, 2), M_full)
+    if not np.isfinite(quad).all() or not cv2.isContourConvex(quad):
+        return False
+    return 0.003 * rw * rh < cv2.contourArea(quad) < 50.0 * rw * rh
+
+
+def _robust_homography(pts1, des1, pts2, des2, matches, small_shape):
+    """Second chance for photos the strict test rejects — typically a board
+    with many identical parts, or a closer shot than the reference.
+
+    1. Looser ratio test and a more thorough robust fit: identical parts make
+       the second-best match almost as good as the best, so the strict ratio
+       test throws most true matches away.
+    2. Guided matching: with a rough homography each reference keypoint is
+       compared only with photo keypoints near where it should land, so the
+       same part elsewhere on the board no longer competes. Refit; repeat once.
+    Returns (M in downscaled coordinates or None, inlier count, match count)."""
+    good = [m for pair in matches if len(pair) == 2
+            for m, n in [pair] if m.distance < 0.8 * n.distance]
+    if len(good) < 12:
+        return None, 0, len(good)
+    src = pts2[[m.trainIdx for m in good]].reshape(-1, 1, 2)
+    dst = pts1[[m.queryIdx for m in good]].reshape(-1, 1, 2)
+    M, mask = cv2.findHomography(src, dst, cv2.USAC_MAGSAC, 3.0,
+                                 maxIters=10000, confidence=0.999)
+    if M is None or mask is None:
+        return None, 0, len(good)
+    inliers = int(mask.sum())
+    if inliers < 8:
+        return None, inliers, len(good)
+    h, w = small_shape
+    tree = cv2.flann_Index(pts2, dict(algorithm=1, trees=1))
+    for _ in range(2):
+        try:
+            proj = cv2.perspectiveTransform(pts1.reshape(-1, 1, 2),
+                                            np.linalg.inv(M)).reshape(-1, 2)
+        except np.linalg.LinAlgError:
+            break
+        inside = np.where((proj[:, 0] >= 0) & (proj[:, 0] < w)
+                          & (proj[:, 1] >= 0) & (proj[:, 1] < h))[0]
+        if len(inside) < 12:
+            break
+        k = min(8, len(pts2))
+        idx, dist2 = tree.knnSearch(proj[inside].astype(np.float32), k,
+                                    params=dict(checks=32))
+        g_src, g_dst = [], []
+        for row, i in enumerate(inside):
+            cand = idx[row][dist2[row] <= _GUIDED_RADIUS ** 2]
+            if len(cand) == 0:
+                continue
+            d = np.linalg.norm(des2[cand] - des1[i], axis=1)
+            j = int(np.argmin(d))
+            if d[j] < _GUIDED_MAX_DESC_DIST:
+                g_src.append(pts2[cand[j]])
+                g_dst.append(pts1[i])
+        if len(g_src) < 12:
+            break
+        M2, mask2 = cv2.findHomography(
+            np.float32(g_src).reshape(-1, 1, 2), np.float32(g_dst).reshape(-1, 1, 2),
+            cv2.USAC_MAGSAC, 2.0, maxIters=2000, confidence=0.999)
+        if M2 is None or mask2 is None or int(mask2.sum()) <= inliers:
+            break
+        M, inliers = M2, int(mask2.sum())
+    return M, inliers, len(good)
+
+
+def estimate_homography(ref_img: np.ndarray, photo: np.ndarray, ref_sift=None,
+                        nfeatures: int = 5000, robust: bool = True):
+    """Homography photo → reference (full resolution) used by
+    align_photo_to_ref. Returns (M or None, info dict with match stats).
+    Fewer photo features (nfeatures) for fast, coarser live hints.
+
+    The strict test below is tried first and its answer is final when it
+    succeeds. When it fails and `robust` is set, _robust_homography gets a
+    second chance (info["method"] == "robust"), first on the photo as is, then
+    on a smaller copy — a close shot shows parts larger than the reference."""
+    pts1, des1, r_scale = ref_sift if ref_sift is not None else reference_sift(ref_img)
+    pts2, des2, p_scale, small_shape = _photo_sift(photo, _ALIGN_MAX_DIM, nfeatures)
 
     if des1 is None or des2 is None or len(des1) < 10 or len(des2) < 10:
         return None, {"reason": "not enough features"}
 
     matches = flann_knn(des1, des2, k=2)
 
-    good = [m for m_pair in matches if len(m_pair) == 2
-            for m, n in [m_pair] if m.distance < 0.7 * n.distance]
-    if len(good) < 15:
-        return None, {"reason": "too few matches", "matches": len(good)}
+    def full(M, scale):
+        return (np.diag([1 / r_scale, 1 / r_scale, 1.0]) @ M
+                @ np.diag([scale, scale, 1.0]))
 
-    src_pts = np.float32([kp2[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
-    dst_pts = pts1[[m.queryIdx for m in good]].reshape(-1, 1, 2)
-    M, mask = cv2.findHomography(src_pts, dst_pts, cv2.RANSAC, 3.0)
+    def strict():
+        good = [m for m_pair in matches if len(m_pair) == 2
+                for m, n in [m_pair] if m.distance < 0.7 * n.distance]
+        if len(good) < 15:
+            return None, {"reason": "too few matches", "matches": len(good)}
+        src_pts = pts2[[m.trainIdx for m in good]].reshape(-1, 1, 2)
+        dst_pts = pts1[[m.queryIdx for m in good]].reshape(-1, 1, 2)
+        M, mask = cv2.findHomography(src_pts, dst_pts, cv2.RANSAC, 3.0)
+        if M is None or mask is None:
+            return None, {"reason": "no homography", "matches": len(good)}
+        inlier_ratio = mask.sum() / len(mask)
+        if inlier_ratio < 0.25:
+            return None, {"reason": "low inlier ratio", "matches": len(good),
+                          "inlier_ratio": round(float(inlier_ratio), 3)}
+        M_cand = full(M, p_scale)
+        if not _plausible(M_cand, photo.shape, ref_img.shape):
+            return None, {"reason": "implausible alignment", "matches": len(good),
+                          "inlier_ratio": round(float(inlier_ratio), 3)}
+        return M_cand, {"matches": len(good),
+                        "inlier_ratio": round(float(inlier_ratio), 3)}
 
-    if M is None or mask is None:
-        return None, {"reason": "no homography", "matches": len(good)}
-    inlier_ratio = mask.sum() / len(mask)
-    if inlier_ratio < 0.25:
-        return None, {"reason": "low inlier ratio", "matches": len(good),
-                      "inlier_ratio": round(float(inlier_ratio), 3)}
+    M_full, info = strict()
+    if M_full is not None or not robust:
+        return M_full, info
 
-    S_src = np.diag([p_scale, p_scale, 1.0])
-    S_dst_inv = np.diag([1 / r_scale, 1 / r_scale, 1.0])
-    M_full = S_dst_inv @ M @ S_src
-    return M_full, {"matches": len(good),
-                    "inlier_ratio": round(float(inlier_ratio), 3)}
+    attempts = [(pts2, des2, p_scale, small_shape, matches)]
+    best_inliers = 0
+    for attempt in range(2):
+        if attempt == 1:      # smaller copy of the photo
+            a_pts, a_des, a_scale, a_shape = _photo_sift(photo, 700, nfeatures)
+            if a_des is None or len(a_des) < 10:
+                break
+            attempts.append((a_pts, a_des, a_scale, a_shape,
+                             flann_knn(des1, a_des, k=2)))
+        a_pts, a_des, a_scale, a_shape, a_matches = attempts[attempt]
+        M, inliers, n_good = _robust_homography(pts1, des1, a_pts, a_des,
+                                                a_matches, a_shape)
+        best_inliers = max(best_inliers, inliers)
+        if M is None or inliers < ROBUST_MIN_INLIERS:
+            continue
+        M_cand = full(M, a_scale)
+        if _plausible(M_cand, photo.shape, ref_img.shape):
+            return M_cand, {"matches": n_good, "inliers": inliers,
+                            "inlier_ratio": round(inliers / max(n_good, 1), 3),
+                            "method": "robust"}
+    info["robust_inliers"] = best_inliers
+    return None, info
 
 
 @torch.no_grad()

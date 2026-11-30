@@ -310,6 +310,167 @@ class TestRecipeLifecycle:
 
 
 @pytest.mark.mongo
+class TestRealignUnaligned:
+    def test_samples_that_failed_to_align_are_retried(self, mongo, nn, authed_client, board):
+        import app as app_module
+        tid = _new_recipe(authed_client, "Retry")
+        _upload_reference(authed_client, tid, board)
+        authed_client.put(f"/api/recipes/{tid}/draft", json={"zones": [ZONE]})
+        sid = _add(authed_client, tid, shoot(board, ZONE), "good", "iPhone 13", "1")["samples"][0]["id"]
+        # as if an earlier, stricter alignment had rejected this photo
+        app_module._samples_col.update_one(
+            {"id": sid}, {"$set": {"align.H": None, "align.reason": "low inlier ratio"}})
+        d = authed_client.get(f"/api/recipes/{tid}/draft").get_json()
+        assert d["summary"]["unaligned"] == 1 and d["summary"]["zones"][0]["good"] == 0
+        r = authed_client.post(f"/api/recipes/{tid}/samples/realign").get_json()
+        assert r["realigned"] == 1
+        assert r["summary"]["unaligned"] == 0 and r["summary"]["zones"][0]["good"] == 1
+        # nothing left to do: aligned samples are not touched again
+        assert authed_client.post(f"/api/recipes/{tid}/samples/realign").get_json()["realigned"] == 0
+
+
+@pytest.mark.unit
+class TestOnlyZones:
+    """A sample taken from a line inspection counts only for the zone that was
+    judged in it, found again by its box."""
+
+    Z1 = {"x": 0.10, "y": 0.10, "w": 0.30, "h": 0.30, "label": "A", "subzones": []}
+    Z2 = {"x": 0.55, "y": 0.10, "w": 0.30, "h": 0.30, "label": "B", "subzones": []}
+
+    def _sample(self, only=None):
+        s = {"id": "s", "kind": "good", "width": 1200, "height": 900, "defects": [],
+             "align": {"ref_image": "v1/ref.jpg", "H": np.eye(3).tolist()}}
+        if only is not None:
+            s["only_zones"] = only
+        return s
+
+    def _version(self, zones):
+        return {"ref_image": "v1/ref.jpg", "ref_size": [1200, 900], "zones": zones}
+
+    def test_ordinary_sample_counts_for_every_zone_in_frame(self):
+        d = R.derive_sample(self._sample(), self._version([self.Z1, self.Z2]))
+        assert d["visible_zones"] == [0, 1]
+
+    def test_line_sample_counts_for_its_zone_only(self):
+        box = {k: self.Z2[k] for k in "xywh"}
+        d = R.derive_sample(self._sample([box]), self._version([self.Z1, self.Z2]))
+        assert d["visible_zones"] == [1]
+        # zones reordered: still the same zone
+        d = R.derive_sample(self._sample([box]), self._version([self.Z2, self.Z1]))
+        assert d["visible_zones"] == [0]
+        # nudged a little: still counts; moved away or deleted: no longer
+        nudged = dict(self.Z2, x=0.56)
+        assert R.derive_sample(self._sample([box]), self._version([self.Z1, nudged]))["visible_zones"] == [1]
+        moved = dict(self.Z2, x=0.65)
+        assert R.derive_sample(self._sample([box]), self._version([self.Z1, moved]))["visible_zones"] == []
+        assert R.derive_sample(self._sample([box]), self._version([self.Z1]))["visible_zones"] == []
+
+    def test_box_iou(self):
+        assert R.box_iou(self.Z1, self.Z1) == pytest.approx(1.0)
+        assert R.box_iou(self.Z1, self.Z2) == 0.0
+
+
+@pytest.mark.mongo
+class TestSamplesFromTheLine:
+    A = {"x": 0.08, "y": 0.20, "w": 0.30, "h": 0.40, "label": "A", "subzones": []}
+    B = {"x": 0.55, "y": 0.20, "w": 0.30, "h": 0.40, "label": "B", "subzones": []}
+    BOTH = {"x": 0.08, "y": 0.20, "w": 0.77, "h": 0.40}
+
+    def _recipe_with_inspections(self, c, board):
+        """Trial recipe with two zones, then saved inspections: board SN-1 all OK,
+        board SN-2 with a marked zone A that the operator accepts, board SN-3 with
+        a marked zone A left as it is."""
+        import app as app_module
+        tid = _new_recipe(c, "Line learning")
+        _upload_reference(c, tid, board)
+        assert c.put(f"/api/recipes/{tid}/draft", json={"zones": [self.A, self.B]}).status_code == 200
+        for i in range(5):
+            _add(c, tid, shoot(board, self.BOTH, quality=82 + i, brightness=i * 3), "good", "iPhone 13", "1")
+        _calibrate(c, tid)
+        assert c.post(f"/api/recipes/{tid}/publish",
+                      json={"trial": True, "trial_reason": "test recipe"}).status_code == 200
+
+        def inspect(serial, defect_a, decisions):
+            sid = c.get(f"/api/templates/{tid}").get_json()["session_id"]
+            app_module.sessions[sid]["serial"] = serial
+            token = c.post(f"/api/session/{sid}/mobile_qr").get_json()["token"]
+            for zi in (0, 1):
+                photo = shoot(board, self.BOTH, defect=defect_a and zi == 0, quality=87 + zi)
+                r = c.post(f"/api/mobile/{token}/zone_photo",
+                           data={"photo": (io.BytesIO(photo), "p.jpg"), "zone_index": str(zi)},
+                           content_type="multipart/form-data")
+                assert r.status_code == 200, r.get_json()
+            return c.post(f"/api/session/{sid}/save_result",
+                          json={"user_decisions": decisions}).get_json()["result_id"]
+
+        rids = [inspect("SN-1", False, {}), inspect("SN-2", True, {"0": "ok"}),
+                inspect("SN-3", True, {})]
+        assert c.post(f"/api/recipes/{tid}/draft").status_code == 200       # draft v2
+        return tid, rids
+
+    def test_ok_zones_become_good_samples_for_their_zone(self, mongo, nn, authed_client, board):
+        import app as app_module
+        c = authed_client
+        tid, (r1, r2_, r3) = self._recipe_with_inspections(c, board)
+        before = c.get(f"/api/recipes/{tid}/draft").get_json()["summary"]["zones"]
+
+        cands = c.get(f"/api/recipes/{tid}/line_samples").get_json()
+        got = {(x["result_id"], x["zone"]): x for x in cands["candidates"]}
+        # Offered: exactly the zones that ended up OK. Zone A of SN-1 was calculated OK,
+        # zone A of SN-2 was accepted by the operator, zone A of SN-3 stayed a defect.
+        # (Zone B depends on the synthetic model, so it is read from the saved results.)
+        expected = set()
+        for r in app_module._results_col.find({"result_id": {"$in": [r1, r2_, r3]}}):
+            for i, z in enumerate(r["zones"]):
+                if (z.get("user_decision") or z["status"]) == "ok":
+                    expected.add((r["result_id"], i))
+        assert set(got) == expected
+        assert {(r1, 0), (r2_, 0)} <= expected and (r3, 0) not in expected
+        assert got[(r2_, 0)]["accepted_by_operator"] and got[(r2_, 0)]["calculated"] != "ok"
+        assert not got[(r1, 0)]["accepted_by_operator"]
+        assert cands["new"] == len(expected) and got[(r1, 0)]["zone_label"] == "A"
+        img = c.get(got[(r1, 0)]["image"])
+        assert img.status_code == 200 and img.mimetype == "image/jpeg"
+
+        items = [{"result_id": r, "zone": z} for r, z in got]
+        d = c.post(f"/api/recipes/{tid}/line_samples", json={"items": items}).get_json()
+        assert (d["added"], d["not_aligned"], d["left"]) == (len(expected), 0, 0)
+        after = d["summary"]["zones"]
+        # both zones are in every photo, yet each photo counts only for its own zone
+        assert after[0]["good"] == before[0]["good"] + sum(1 for _, z in expected if z == 0)
+        assert after[1]["good"] == before[1]["good"] + sum(1 for _, z in expected if z == 1)
+        assert after[0]["good"] == before[0]["good"] + 2
+        assert set(d["summary"]["boards"]) >= {"SN-1", "SN-2"}
+        assert d["calibration_state"]["fresh"] is False          # new samples: recalibrate
+
+        line = list(app_module._samples_col.find({"recipe_id": tid, "source": "line"}))
+        assert len(line) == len(expected)
+        assert all(s["kind"] == "good" and s["only_zones"] for s in line)
+        accepted = [s for s in line if s["line"]["accepted_by_operator"]]
+        assert len(accepted) == 1 and accepted[0]["line"]["serial"] == "SN-2"
+
+        # adding again does nothing; the list shows them as added
+        again = c.post(f"/api/recipes/{tid}/line_samples", json={"items": items}).get_json()
+        assert again["added"] == 0
+        assert c.get(f"/api/recipes/{tid}/line_samples").get_json()["new"] == 0
+        # and the recipe calibrates with them
+        st = _calibrate(c, tid)
+        assert st["job"]["state"] == "done"
+
+    def test_guards(self, mongo, nn, flask_app, authed_client, board):
+        c = authed_client
+        tid = _new_recipe(c, "No inspections")
+        _upload_reference(c, tid, board)
+        c.put(f"/api/recipes/{tid}/draft", json={"zones": [self.A]})
+        assert c.get(f"/api/recipes/{tid}/line_samples").get_json()["candidates"] == []
+        assert c.post(f"/api/recipes/{tid}/line_samples", json={"items": []}).status_code == 400
+        assert c.get(f"/api/recipes/{tid}/line_samples/image?result_id=nope&zone=0").status_code == 404
+        with flask_app.test_client() as op:
+            op.set_cookie("pcb_auth_key", "test-operator-key-2222")
+            assert op.get(f"/api/recipes/{tid}/line_samples").status_code == 403
+
+
+@pytest.mark.mongo
 class TestTrialPublish:
     """A lead may put a recipe on the line with missing samples, as a trial."""
 
