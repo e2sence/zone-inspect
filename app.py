@@ -1721,11 +1721,20 @@ def set_auto_accept(sid):
     return jsonify({"status": "ok"})
 
 
+NEW_BOARD_GRACE = 15.0     # s: the desktop starts its new board 3 s after the last zone
+
+
 @app.route("/api/session/<sid>/reset", methods=["POST"])
 def reset_session(sid):
     """Сбросить проверку (зоны остаются)."""
     if sid not in sessions:
         return jsonify({"error": "Session not found"}), 404
+    # The phone has just saved the board and moved on to the next one; this
+    # page's own "new board" follows a few seconds later. By then the operator
+    # may have scanned the next serial — it must not be wiped.
+    if time.time() - sessions[sid].get("_advanced_at", 0) < NEW_BOARD_GRACE:
+        sessions[sid].pop("_advanced_at", None)
+        return jsonify({"status": "ok", "already_advanced": True})
     sessions[sid]["checked"] = {}
     sessions[sid].pop("serial", None)
     sessions[sid].pop("serial_type", None)
@@ -1921,6 +1930,7 @@ def _save_inspection_record(s, sid, user_decisions=None, user_sub_decisions=None
     for u in _uploads:
         _r2_pool.submit(_do_upload, *u)
 
+    s["_last_saved"] = {"overall": record["overall_status"], "result_id": rid}
     return record, rid
 
 
@@ -1929,6 +1939,16 @@ def save_result(sid):
     """Save inspection result."""
     if sid not in sessions:
         return jsonify({"error": "Session not found"}), 404
+    if not sessions[sid].get("checked"):
+        # Nothing to save. When all zones are OK the phone saves the board and
+        # moves on (mobile_skip_board) before this page asks to save it: saving
+        # again would add an empty record without a serial. Answer with the
+        # record that was just saved, so later decisions go to it.
+        last = sessions[sid].get("_last_saved")
+        if last:
+            return jsonify({"status": "ok", "already_saved": True, **last})
+        return jsonify({"status": "ok", "already_saved": True, "overall": None,
+                        "result_id": None})
     user_decisions = {}
     user_sub_decisions = {}
     if request.is_json and request.json:
@@ -4016,6 +4036,7 @@ def mobile_skip_board(token):
 
     # Increment board sequence so mobile can detect skip reliably
     s["_board_seq"] = s.get("_board_seq", 0) + 1
+    s["_advanced_at"] = time.time()
 
     return jsonify({"status": "ok", "saved": saved})
 

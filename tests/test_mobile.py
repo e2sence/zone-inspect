@@ -131,3 +131,54 @@ class TestMobileSkipBoard:
         assert resp.status_code == 200
         assert app_module.sessions[sid]["checked"] == {}
         assert app_module.sessions[sid].get("_board_seq", 0) >= 1
+
+
+class TestBoardSavedOnce:
+    """When every zone is OK the phone saves the board and moves on; the
+    desktop page then asks to save and, 3 s later, to start a new board.
+    Neither may add an empty record or wipe the next board's serial."""
+
+    @staticmethod
+    def _records(sid):
+        import app as app_module
+        from tests.conftest import FAKE_R2
+        if app_module.MONGO_AVAILABLE:
+            return list(app_module._results_col.find({"session_id": sid}, {"_id": 0}))
+        import json
+        return [json.loads(v) for k, v in FAKE_R2.items()
+                if k.endswith("/meta.json") and json.loads(v).get("session_id") == sid]
+
+    def test_phone_then_desktop(self, authed_client, session_with_zones):
+        import app as app_module
+        sid, zones = session_with_zones
+        token = authed_client.post(f"/api/session/{sid}/mobile_qr").get_json()["token"]
+        s = app_module.sessions[sid]
+        s["serial"], s["serial_type"] = "SN-ONCE-1", "DataMatrix"
+        s["checked"] = {i: {"score": 0.9, "defect_info": {"status": "ok", "defect_pct": 0, "verdict": "OK"}}
+                        for i in range(len(zones))}
+
+        assert authed_client.post(f"/api/mobile/{token}/skip").get_json()["saved"] is True
+        saved = self._records(sid)
+        assert len(saved) == 1 and saved[0]["serial"] == "SN-ONCE-1"
+        assert saved[0]["zones_checked"] == len(zones)
+
+        # the desktop page's own save: nothing new, and it learns the record's id
+        again = authed_client.post(f"/api/session/{sid}/save_result").get_json()
+        assert again["already_saved"] is True and again["result_id"] == saved[0]["result_id"]
+        assert len(self._records(sid)) == 1
+
+        # the operator scans the next board; the desktop's delayed "new board" arrives
+        s["serial"], s["serial_type"] = "SN-ONCE-2", "DataMatrix"
+        s["checked"] = {0: {"score": 0.9, "defect_info": {"status": "ok", "defect_pct": 0, "verdict": "OK"}}}
+        r = authed_client.post(f"/api/session/{sid}/reset").get_json()
+        assert r.get("already_advanced") is True
+        assert s["serial"] == "SN-ONCE-2" and 0 in s["checked"]
+        # a later reset is a real one
+        authed_client.post(f"/api/session/{sid}/reset")
+        assert "serial" not in s and s["checked"] == {}
+
+    def test_nothing_checked_saves_nothing(self, authed_client, session_with_zones):
+        sid, _ = session_with_zones
+        r = authed_client.post(f"/api/session/{sid}/save_result").get_json()
+        assert r["already_saved"] is True and r["result_id"] is None
+        assert self._records(sid) == []

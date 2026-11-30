@@ -565,6 +565,8 @@ class TestTrialPublish:
         # the mark follows the recipe into the session and the saved result
         load = lead.get(f"/api/templates/{tid}").get_json()
         assert load["trial"] is True
+        app_module.sessions[load["session_id"]]["checked"] = {
+            0: {"score": 0.9, "defect_info": {"status": "ok", "defect_pct": 0, "verdict": "OK"}}}
         rid = lead.post(f"/api/session/{load['session_id']}/save_result",
                         json={}).get_json()["result_id"]
         assert app_module._results_col.find_one({"result_id": rid})["recipe_trial"] is True
