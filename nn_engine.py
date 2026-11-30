@@ -533,6 +533,8 @@ def estimate_homography(ref_img: np.ndarray, photo: np.ndarray, ref_sift=None,
     best_inliers = 0
     for attempt in range(2):
         if attempt == 1:      # smaller copy of the photo
+            if max(photo.shape[:2]) <= 700:
+                break         # already that small (a live-hint frame)
             a_pts, a_des, a_scale, a_shape = _photo_sift(photo, 700, nfeatures)
             if a_des is None or len(a_des) < 10:
                 break

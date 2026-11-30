@@ -67,7 +67,8 @@
         }
 
         function render(d) {
-            if (!d.aligned) { show('none', 'Board not recognised — show more of it', null); return; }
+            // Only a hint from a small live frame: the photo itself is checked more thoroughly
+            if (!d.aligned) { show('none', 'Not recognised in the live view yet — you can still capture', null); return; }
             const z = pick(d);
             if (!z) { show('warn', 'No zone fully in the frame', null); return; }
             if (!z.in_frame) { show('warn', `${z.label}: not fully in the frame`, null); return; }

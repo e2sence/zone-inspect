@@ -3657,8 +3657,10 @@ def _guide_release():
 def _guide(ref_img, ref_sift, zones, views, frame) -> dict:
     """Caller holds the slot (_guide_take); released here."""
     try:
-        # robust=False: live hints must stay fast; the photo itself gets the second chance
-        H, _ = estimate_homography(ref_img, frame, ref_sift, nfeatures=1500, robust=False)
+        # The hint must recognise what the check itself will recognise: with the
+        # strict test alone it told operators to step back from shots that are
+        # fine. Measured on real frames: 180 ms median instead of 146 ms.
+        H, _ = estimate_homography(ref_img, frame, ref_sift, nfeatures=1500)
     finally:
         _guide_release()
     if H is None:
