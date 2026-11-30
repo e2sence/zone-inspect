@@ -1028,6 +1028,7 @@ def create_session():
         "zones": [],
         "checked": {},
         "operator": _check_auth() or "",
+        "group": getattr(request, "auth_group", "") or "",
         "_created": time.time(),
         "_last_active": time.time(),
     }
@@ -1792,7 +1793,12 @@ def _save_inspection_record(s, sid, user_decisions=None, user_sub_decisions=None
         "serial": s.get("serial", ""),
         "serial_type": s.get("serial_type", ""),
         "operator": s.get("operator", ""),
-        "group": getattr(request, "auth_group", "") or "",
+        # The group of whoever opened the session. The phone saves a board too
+        # (all zones OK), and its requests carry no login: taking the group
+        # from the request left such results without one — invisible to the
+        # line's own people and to its API key.
+        "group": (s["group"] if "group" in s
+                  else getattr(request, "auth_group", "") or ""),
         "zones_total": len(s["zones"]),
         "zones_checked": len(s["checked"]),
         "zones": [],
@@ -2582,6 +2588,7 @@ def load_template(tid):
         "template_name": meta["name"],
         "template_version": version,
         "template_trial": bool(meta.get("trial")),
+        "group": getattr(request, "auth_group", "") or "",
         "barcode_mask": meta.get("barcode_mask", ""),
         # Calibrated recipes inspect with their model of normal variation
         "calibration": meta.get("calibration"),

@@ -182,3 +182,24 @@ class TestBoardSavedOnce:
         r = authed_client.post(f"/api/session/{sid}/save_result").get_json()
         assert r["already_saved"] is True and r["result_id"] is None
         assert self._records(sid) == []
+
+    def test_phone_saved_board_keeps_the_group_of_the_session(self, flask_app, test_image_bytes):
+        """The phone has no login. A board it saves must still belong to the
+        group of whoever opened the session — else the line cannot see it."""
+        import io
+        import app as app_module
+        with flask_app.test_client() as lead:
+            lead.set_cookie("pcb_auth_key", "test-lead-key-1111")           # group line1
+            sid = lead.post("/api/session", data={"image": (io.BytesIO(test_image_bytes), "b.jpg")},
+                            content_type="multipart/form-data").get_json()["session_id"]
+            lead.post(f"/api/session/{sid}/zones",
+                      json={"zones": [{"x": 0, "y": 0, "w": .5, "h": .5, "label": "IC1"}]})
+            token = lead.post(f"/api/session/{sid}/mobile_qr").get_json()["token"]
+        s = app_module.sessions[sid]
+        s["serial"] = "SN-GROUP-1"
+        s["checked"] = {0: {"score": 0.9, "defect_info": {"status": "ok", "defect_pct": 0, "verdict": "OK"}}}
+        with flask_app.test_client() as phone:                              # no cookie
+            assert phone.post(f"/api/mobile/{token}/skip").get_json()["saved"] is True
+        saved = self._records(sid)
+        assert len(saved) == 1 and saved[0]["group"] == "line1"
+        assert saved[0]["operator"] == "Test Lead"
