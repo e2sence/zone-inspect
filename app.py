@@ -1212,10 +1212,24 @@ def nn_b64(img):
     return base64.b64encode(buf.tobytes()).decode()
 
 
-def _check_zone_calibrated(s: dict, photo, from_mobile: bool, photo_path):
+def _zone_rank(s: dict, zi: int) -> int:
+    """Which zone a photo belongs to when several are in the frame:
+    0 = not shot yet, 1 = shot with a warning or defect (a retake), 2 = OK.
+    A zone that was already shot must not win over one that was not — the
+    operator has moved on to the next zone."""
+    info = s["checked"].get(zi)
+    if info is None:
+        return 0
+    return 2 if (info.get("defect_info") or {}).get("status") == "ok" else 1
+
+
+def _check_zone_calibrated(s: dict, photo, from_mobile: bool, photo_path,
+                           expected_zone: int | None = None):
     """Inspection with the recipe's model of normal variation. The zone is
     found by geometry (homography + coverage); the response has the same
-    shape as the reference-comparison path, so the screens are unchanged."""
+    shape as the reference-comparison path, so the screens are unchanged.
+    expected_zone: the zone the phone shows as current; it wins when it is
+    in the frame."""
     ref_img, zones = s["ref_img"], s["zones"]
     if s.get("_ref_sift") is None:
         s["_ref_sift"] = reference_sift(ref_img)
@@ -1229,10 +1243,8 @@ def _check_zone_calibrated(s: dict, photo, from_mobile: bool, photo_path):
     if H is not None:
         for zi, m in models.items():
             _, shares[zi] = m.geom.coverage(photo.shape, H)
-    ok_zones = {i for i, info in s["checked"].items()
-                if (info.get("defect_info") or {}).get("status") == "ok"}
     cands = [zi for zi in models if shares[zi] >= calibration_mod.ZONE_COVERAGE_MIN]
-    cands.sort(key=lambda zi: (zi in ok_zones, -shares[zi]))
+    cands.sort(key=lambda zi: (zi != expected_zone, _zone_rank(s, zi), -shares[zi]))
     res = models[cands[0]].inspect(photo, H) if cands else None
     best = cands[0] if cands else (int(np.argmax(shares)) if shares else 0)
     result = {
@@ -1319,7 +1331,7 @@ CHECK_CONCURRENCY = int(_os.environ.get("CHECK_CONCURRENCY", "2"))
 _check_slots = threading.BoundedSemaphore(CHECK_CONCURRENCY)
 
 
-def _check_zone_impl(sid, photo_img=None, sens_override=None):
+def _check_zone_impl(sid, photo_img=None, sens_override=None, expected_zone=None):
     if sid not in sessions:
         return jsonify({"error": "Session not found"}), 404
 
@@ -1378,7 +1390,8 @@ def _check_zone_impl(sid, photo_img=None, sens_override=None):
 
     if s.get("calibration") and NN_AVAILABLE:
         return _check_zone_calibrated(s, photo, photo_img is not None,
-                                      None if photo_img is not None else photo_path)
+                                      None if photo_img is not None else photo_path,
+                                      expected_zone=expected_zone)
 
     ref_img = s["ref_img"]
     zones = s["zones"]
@@ -1488,10 +1501,16 @@ def _check_zone_impl(sid, photo_img=None, sens_override=None):
     if not active:
         active = candidates  # fallback: all zones rechecked
 
-    best = max(active, key=lambda c: c["score"])
-    best_score = best["score"]
-
     THRESHOLD = 0.55
+    best = max(active, key=lambda c: c["score"])
+    # Several zones can be in one photo. Among those that match, the zone the
+    # phone shows as current wins, then zones not shot yet, then retakes.
+    matching = [c for c in active
+                if c["score"] >= THRESHOLD and c["extracted"] is not None]
+    if matching:
+        best = min(matching, key=lambda c: (c["idx"] != expected_zone,
+                                            _zone_rank(s, c["idx"]), -c["score"]))
+    best_score = best["score"]
     matched = best_score >= THRESHOLD and best["extracted"] is not None
 
     if photo_img is not None:
@@ -3787,9 +3806,14 @@ def mobile_zone_photo(token):
     if max(h, w) > max_dim:
         k = max_dim / max(h, w)
         img = cv2.resize(img, (int(w * k), int(h * k)))
+    # The zone the phone shows as current (optional; older pages do not send it)
+    expected = request.form.get("zone_index", type=int)
+    if expected is not None and not 0 <= expected < len(s["zones"]):
+        expected = None
     try:
         with _check_slots:
-            out = _check_zone_impl(sid, photo_img=img, sens_override=s.get("_mobile_sens"))
+            out = _check_zone_impl(sid, photo_img=img, sens_override=s.get("_mobile_sens"),
+                                   expected_zone=expected)
     except Exception as e:
         app.logger.exception("Phone photo check failed")
         return jsonify({"error": f"Internal error: {e}"}), 500

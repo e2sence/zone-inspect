@@ -532,6 +532,10 @@
         // Zone navigation state
         let zonesInfo = [];        // [{label, anchors, checked, status}] from backend
         let currentZoneIdx = 0;    // which zone is shown
+        // Set when the operator picks a zone with the arrows: the choice holds
+        // until a photo is checked or a new board starts (the background poll
+        // would otherwise jump back to the first unchecked zone within 2 s).
+        let zonePinned = false;
         let lastInspectionState = 'scanning'; // track to avoid repeating actions
         let actionInProgress = false; // blocks poll during skip/retry transition
         let skipActive = false; // after skip, ignore server state until session changes
@@ -891,6 +895,7 @@
             const newIdx = currentZoneIdx + delta;
             if (newIdx < 0 || newIdx >= zonesInfo.length) return;
             currentZoneIdx = newIdx;
+            zonePinned = true;
             anchorRefs = (zonesInfo[currentZoneIdx] || {}).anchors || [];
             updateZoneNav();
             // Restart anchor detection for new zone
@@ -1178,6 +1183,8 @@
             try {
                 const fd = new FormData();
                 fd.append('photo', blob, name);
+                // The zone on screen: when several zones are in the frame, this one is checked
+                fd.append('zone_index', currentZoneIdx);
                 const r = await fetch(`${BASE_URL}/api/mobile/${TOKEN}/zone_photo`, { method: 'POST', body: fd });
                 const d = await r.json();
                 if (d.error) {
@@ -1185,6 +1192,7 @@
                 } else {
                     // The server checked the photo already: show its verdict at once
                     photosSent++;
+                    if (d.matched) zonePinned = false;   // shot taken: move on to the next unchecked zone
                     document.getElementById('zone-photo-count').textContent = photosSent;
                     if (!d.matched) showZoneResult(`Photo #${photosSent}: no zone recognised — retake`, 'err');
                     else showZoneResult(`${d.zone}: ${(d.result || '').toUpperCase()}${d.verdict ? ' — ' + d.verdict : ''}`,
@@ -1218,6 +1226,7 @@
                     document.getElementById('zone-result-mobile').innerHTML = '';
                     document.getElementById('mobile-action-btns').classList.add('hidden');
                     lastInspectionState = 'scanning';
+                    zonePinned = false;
                     lastBoardSeq = d.board_seq || 0;
                     skipActive = false;
                     retryActive = false;
@@ -1251,7 +1260,7 @@
                     updateZoneNav();
                     // Auto-advance to next unchecked zone
                     const nextUnchecked = zonesInfo.findIndex(z => !z.checked);
-                    if (nextUnchecked >= 0 && nextUnchecked !== currentZoneIdx) {
+                    if (!zonePinned && nextUnchecked >= 0 && nextUnchecked !== currentZoneIdx) {
                         currentZoneIdx = nextUnchecked;
                         anchorRefs = (zonesInfo[currentZoneIdx] || {}).anchors || [];
                         updateZoneNav();
@@ -1266,6 +1275,7 @@
                 const boardSeq = d.board_seq || 0;
                 if (boardSeq > lastBoardSeq) {
                     lastBoardSeq = boardSeq;
+                    zonePinned = false;
                     if (lastInspectionState !== 'complete' && !skipActive) {
                         // Board was just completed (or skipped) — switch to serial
                         lastInspectionState = 'complete';
@@ -1364,6 +1374,7 @@
 
         async function mobileRetryFailed() {
             retryActive = true;
+            zonePinned = false;
             showZoneResult('Rescanning warn/defect zones...', 'info');
             lastInspectionState = 'scanning';
             // Clear failed zones on server

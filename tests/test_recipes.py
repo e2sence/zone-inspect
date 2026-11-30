@@ -402,6 +402,83 @@ class TestTrialPublish:
 
 
 @pytest.mark.mongo
+class TestPhonePhotoWithSeveralZonesInFrame:
+    """One photo can hold more than one zone. After a warning or defect on a
+    zone the phone moves on; the next photo must go to the zone the phone
+    shows (or, without that hint, to a zone not shot yet) — not back to the
+    zone that was just shot."""
+
+    A = {"x": 0.08, "y": 0.20, "w": 0.30, "h": 0.40, "label": "A", "subzones": []}
+    B = {"x": 0.55, "y": 0.20, "w": 0.30, "h": 0.40, "label": "B", "subzones": []}
+    BOTH = {"x": 0.08, "y": 0.20, "w": 0.77, "h": 0.40}
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def recipe(cls, flask_app, mongo_available):
+        self = cls
+        if not mongo_available:
+            pytest.skip("MongoDB not available")
+        import app as app_module
+        if not app_module.NN_AVAILABLE:
+            pytest.skip("neural engine not available")
+        board = make_board()
+        with flask_app.test_client() as c:
+            c.set_cookie("pcb_auth_key", "test-admin-key-0000")
+            tid = _new_recipe(c, "Two zones")
+            _upload_reference(c, tid, board)
+            assert c.put(f"/api/recipes/{tid}/draft",
+                         json={"zones": [self.A, self.B]}).status_code == 200
+            for i in range(5):
+                _add(c, tid, shoot(board, self.BOTH, quality=82 + i, brightness=i * 3),
+                     "good", "iPhone 13", "1")
+            _calibrate(c, tid)
+            r = c.post(f"/api/recipes/{tid}/publish",
+                       json={"trial": True, "trial_reason": "test recipe"})
+            assert r.status_code == 200, r.get_json()
+        return tid, board
+
+    @staticmethod
+    def _phone(client, tid):
+        sid = client.get(f"/api/templates/{tid}").get_json()["session_id"]
+        token = client.post(f"/api/session/{sid}/mobile_qr").get_json()["token"]
+
+        def send(photo, zone_index=None):
+            data = {"photo": (io.BytesIO(photo), "p.jpg")}
+            if zone_index is not None:
+                data["zone_index"] = str(zone_index)
+            r = client.post(f"/api/mobile/{token}/zone_photo", data=data,
+                            content_type="multipart/form-data")
+            assert r.status_code == 200, r.get_json()
+            return r.get_json()
+        return send
+
+    def test_next_photo_goes_to_the_zone_on_screen(self, recipe, authed_client):
+        tid, board = recipe
+        send = self._phone(authed_client, tid)
+        first = send(shoot(board, self.BOTH, defect=True), zone_index=0)
+        assert first["zone"] == "A" and first["result"] in ("warn", "defect")
+        # the phone has moved on to B; A is still in the frame
+        second = send(shoot(board, self.BOTH, quality=88), zone_index=1)
+        assert second["zone"] == "B"
+        assert sorted(second["checked_zones"]) == [0, 1]
+        # going back to A on the phone retakes A
+        assert send(shoot(board, self.BOTH, quality=86), zone_index=0)["zone"] == "A"
+
+    def test_without_the_hint_an_unshot_zone_comes_first(self, recipe, authed_client):
+        tid, board = recipe
+        send = self._phone(authed_client, tid)
+        first = send(shoot(board, self.BOTH, defect=True))
+        assert first["zone"] == "A" and first["result"] in ("warn", "defect")
+        assert send(shoot(board, self.BOTH, quality=88))["zone"] == "B"
+
+    def test_hint_is_ignored_when_that_zone_is_not_in_the_frame(self, recipe, authed_client):
+        tid, board = recipe
+        send = self._phone(authed_client, tid)
+        assert send(shoot(board, self.A), zone_index=1)["zone"] == "A"
+        assert send(shoot(board, self.B), zone_index=99)["zone"] == "B"
+
+
+@pytest.mark.mongo
 class TestRecipeStrictness:
     def test_operator_cannot_override_recipe_sensitivity(
             self, mongo, nn, flask_app, authed_client, board):
