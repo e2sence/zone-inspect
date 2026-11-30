@@ -1132,7 +1132,10 @@ curl -s "$HOST/api/v1/results"
                                 serial number, prints it and exits. The last line of the output and the exit
                                 code tell the line system whether the board may go on.</li>
                         </ol>
-                        <p>The line system keeps the whole output, including the link to the result page.</p>
+                        <p>The line system keeps the whole output, including the link to the result page.
+                            That page shows where the zones are on the board and, for every zone, three pictures
+                            side by side: the reference, the same area of the inspected board, and the differences
+                            found, outlined in red. Results saved before this was added show the whole photo instead.</p>
                         <h4>What Counts as a Pass</h4>
                         <ul>
                             <li>Every zone of the recipe was checked and is OK. The operator's decisions count:
@@ -2038,7 +2041,10 @@ curl -s "$HOST/api/v1/results"
                                 его и завершается. Последняя строка вывода и код возврата сообщают АСУТП,
                                 можно ли пропустить плату дальше.</li>
                         </ol>
-                        <p>АСУТП сохраняет весь вывод, включая ссылку на страницу результата.</p>
+                        <p>АСУТП сохраняет весь вывод, включая ссылку на страницу результата.
+                            На этой странице показано, где зоны находятся на плате, и для каждой зоны — три картинки
+                            рядом: эталон, та же область проверяемой платы и найденные отличия, обведённые красным.
+                            Для результатов, сохранённых до появления этой возможности, показывается фото целиком.</p>
                         <h4>Что считается годным</h4>
                         <ul>
                             <li>Все зоны рецепта проверены и годны. Решения оператора учитываются: зона,

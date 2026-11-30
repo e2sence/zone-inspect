@@ -457,6 +457,51 @@ class TestSamplesFromTheLine:
         st = _calibrate(c, tid)
         assert st["job"]["state"] == "done"
 
+    def test_result_page_shows_what_was_compared(self, mongo, nn, authed_client, board):
+        """The page behind the link in the line system's log: zones on the board,
+        and per zone the reference, the same area of this board and the differences."""
+        import os
+        import app as app_module
+        from tests.conftest import FAKE_R2
+        c = authed_client
+        tid, (r1, r2_, r3) = self._recipe_with_inspections(c, board)
+        rec = app_module._results_col.find_one({"result_id": r3})
+        za = rec["zones"][0]
+        assert za["image_extracted"] == "zone_0_extracted.jpg"
+        assert za["image_defects"] == "zone_0_defects.jpg" and za["verdict"]
+        cut = cv2.imdecode(np.frombuffer(FAKE_R2[f"results/{r3}/zone_0_extracted.jpg"], np.uint8), 1)
+        # the cut-out keeps the zone's own proportions (zone A: 360 x 360 px of the reference)
+        assert abs(cut.shape[1] / cut.shape[0] - (self.A["w"] * 1200) / (self.A["h"] * 900)) < 0.05
+
+        page = c.get(f"/r/{r3}")
+        assert page.status_code == 200
+        html = page.get_data(as_text=True)
+        for text in ("Reference — how it should look", "This board — the same area",
+                     "Differences found — outlined in red", f"/r/{r3}/board.jpg",
+                     f"/api/results/{r3}/image/zone_0_extracted.jpg", 'href="#zone-2"'):
+            assert text in html, text
+        assert "saved before zone cut-outs were kept" not in html
+        img = c.get(f"/r/{r3}/board.jpg")
+        assert img.status_code == 200 and img.mimetype == "image/jpeg"
+        for name in ("zone_0_extracted.jpg", "zone_0_defects.jpg", "ref_0.jpg"):
+            assert c.get(f"/api/results/{r3}/image/{name}").status_code == 200, name
+
+        # a result saved before cut-outs were kept still opens, with the whole photo
+        app_module._results_col.update_one(
+            {"result_id": r1}, {"$unset": {"zones.0.image_extracted": "", "zones.0.image_defects": ""}})
+        old = c.get(f"/r/{r1}").get_data(as_text=True)
+        assert "saved before zone cut-outs were kept" in old
+
+        if os.environ.get("ZI_DUMP_PAGE"):       # self-contained copy for a look in a browser
+            import base64, re
+            def inline(m):
+                r = c.get(m.group(1))
+                return 'src="data:image/jpeg;base64,%s"' % base64.b64encode(r.data).decode() if r.status_code == 200 else m.group(0)
+            for rid, name in ((r3, "defect"), (r2_, "accepted"), (r1, "old")):
+                out = re.sub(r'src="(/(?:api/results|r)/[^"]+)"', inline, c.get(f"/r/{rid}").get_data(as_text=True))
+                out = out.replace('<link rel="stylesheet" href="/static/jbmono.css">', "")
+                open(os.path.join(os.environ["ZI_DUMP_PAGE"], f"result_{name}.html"), "w").write(out)
+
     def test_guards(self, mongo, nn, flask_app, authed_client, board):
         c = authed_client
         tid = _new_recipe(c, "No inspections")

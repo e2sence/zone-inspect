@@ -1212,6 +1212,16 @@ def nn_b64(img):
     return base64.b64encode(buf.tobytes()).decode()
 
 
+_ZONE_VIEW_MAX = 640      # px, long side of the zone pictures kept with a result
+
+
+def _view_size(img) -> tuple[int, int]:
+    """(width, height) for a saved zone picture: own proportions, limited size."""
+    h, w = img.shape[:2]
+    k = min(_ZONE_VIEW_MAX / max(h, w, 1), 1.0)
+    return max(1, int(round(w * k))), max(1, int(round(h * k)))
+
+
 def _zone_rank(s: dict, zi: int) -> int:
     """Which zone a photo belongs to when several are in the frame:
     0 = not shot yet, 1 = shot with a warning or defect (a retake), 2 = OK.
@@ -1294,7 +1304,14 @@ def _check_zone_calibrated(s: dict, photo, from_mobile: bool, photo_path,
             verdict += (f" · photo taken from an unusual angle ({view_dev:.0f}° from the recipe's samples)"
                         " — retake it the usual way")
         from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+        # What was actually compared, in the zone's own proportions — kept with
+        # the saved result so a person can see it later (the /r/<id> page).
+        vw, vh = _view_size(res["crop"])
+        view_def, _, _ = _vis_calibrated(res["crop"], res["map"], res["t_ok"], res["t_def"],
+                                         size=(vw, vh))
         s["checked"][best] = {
+            "zone_extracted_b64": nn_b64(cv2.resize(res["crop"], (vw, vh))),
+            "zone_defects_b64": view_def,
             "score": result["best_score"], "photo_b64": photo_b64,
             "checked_at": _dt.now(_tz(_td(hours=8))).strftime("%Y-%m-%dT%H:%M:%S.%f"),
             "operator": _check_auth() or s.get("operator", ""),
@@ -1618,6 +1635,9 @@ def _check_zone_impl(sid, photo_img=None, sens_override=None, expected_zone=None
         from datetime import datetime as _dt, timezone as _tz, timedelta as _td
         _tz8 = _tz(_td(hours=8))
         s["checked"][best["idx"]] = {
+            # what was compared: the zone cut out of the photo, and the differences found
+            "zone_extracted_b64": nn_b64(cv2.resize(extracted, _view_size(extracted))),
+            "zone_defects_b64": defect_info.get("vis_defects_b64"),
             "score": best_score,
             "photo_b64": photo_b64,
             "checked_at": _dt.now(_tz8).strftime("%Y-%m-%dT%H:%M:%S.%f"),
@@ -1777,6 +1797,14 @@ def _save_inspection_record(s, sid, user_decisions=None, user_sub_decisions=None
         }
         if info.get("anomaly"):
             zone_rec["anomaly"] = info["anomaly"]
+        if di.get("verdict"):
+            zone_rec["verdict"] = di["verdict"]
+        for field, b64_key, suffix in (("image_extracted", "zone_extracted_b64", "extracted"),
+                                       ("image_defects", "zone_defects_b64", "defects")):
+            if info.get(b64_key):
+                fname = f"zone_{i}_{suffix}.jpg"
+                _uploads.append((prefix + fname, base64.b64decode(info[b64_key]), "image/jpeg"))
+                zone_rec[field] = fname
         # User decision override
         if i in user_decisions:
             zone_rec["user_decision"] = user_decisions[i]
@@ -2273,18 +2301,79 @@ def result_page(rid):
     doc = _results_col.find_one(q, {"_id": 0})
     if not doc:
         return "Result not found", 404
+    def img(name):
+        return f"/api/results/{rid}/image/{name}" if name else ""
+
+    # Where the zones are on the board: geometry of the recipe version that was used
+    vdoc = None
+    if doc.get("template_id") and doc.get("recipe_version") is not None:
+        vdoc = _version_doc(doc["template_id"], doc["recipe_version"])
+    vzones = (vdoc or {}).get("zones") or []
+    rw, rh = (vdoc or {}).get("ref_size") or (0, 0)
+    board = None
+    if vdoc and vdoc.get("ref_image") and rw and rh and len(vzones) == len(doc.get("zones") or []):
+        board = {"image": f"/r/{rid}/board.jpg", "w": rw, "h": rh}
+
     zones = []
     for i, z in enumerate(doc.get("zones") or []):
+        status = _zone_effective_status(z)
+        box = vzones[i] if board else None
+        subs = []
+        for sz in z.get("subzones") or []:
+            subs.append({
+                "label": sz.get("label", ""),
+                "status": sz.get("user_decision") or sz.get("status", "unchecked"),
+                "calculated": sz.get("status", "unchecked"),
+                "decided": bool(sz.get("user_decision")),
+                "reference": img(sz.get("image_reference")),
+                "extracted": img(sz.get("image_extracted")),
+                "defects": img(sz.get("image_defects")),
+            })
         zones.append({
+            "n": i + 1,
             "label": z.get("label", ""),
-            "status": _zone_effective_status(z),
+            "status": status,
             "calculated": z.get("status", "unchecked"),
             "decided": bool(z.get("user_decision")),
-            "image": f"/api/results/{rid}/image/{z['image']}" if z.get("image") else "",
-            "reference": f"/api/results/{rid}/image/ref_{i}.jpg" if z.get("image") else "",
+            "verdict": z.get("verdict", ""),
+            "checked": bool(z.get("image")),
+            "photo": img(z.get("image")),
+            "reference": img(f"ref_{i}.jpg"),
+            "extracted": img(z.get("image_extracted")),
+            "defects": img(z.get("image_defects")),
+            # the three pictures of a zone are shown in the zone's own proportions
+            "ratio": (f"{max(1, round(box['w'] * rw))} / {max(1, round(box['h'] * rh))}"
+                      if box else ""),
+            "box": ({"x": box["x"] * rw, "y": box["y"] * rh,
+                     "w": box["w"] * rw, "h": box["h"] * rh} if box else None),
+            "subzones": subs,
         })
-    return render_template("result.html", r=doc, zones=zones,
+    return render_template("result.html", r=doc, zones=zones, board=board,
                            v=_verdict_from_record(doc))
+
+
+@app.route("/r/<rid>/board.jpg")
+def result_board_image(rid):
+    """The reference image of the recipe version a result was inspected with
+    (the result page draws the zones over it)."""
+    import re as _re
+    if not _re.match(r'^[a-zA-Z0-9_\-]+$', rid) or not MONGO_AVAILABLE:
+        return jsonify({"error": "not found"}), 404
+    q = {"result_id": rid}
+    q.update(_group_filter())
+    doc = _results_col.find_one(q, {"_id": 0, "template_id": 1, "recipe_version": 1})
+    vdoc = (_version_doc(doc["template_id"], doc["recipe_version"])
+            if doc and doc.get("template_id") and doc.get("recipe_version") is not None else None)
+    data = (r2.download_bytes(recipes_mod.ref_key(doc["template_id"], vdoc["ref_image"]))
+            if vdoc and vdoc.get("ref_image") else None)
+    ref = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
+    if ref is None:
+        return jsonify({"error": "not found"}), 404
+    k = min(1400 / max(ref.shape[:2]), 1.0)
+    if k < 1:
+        ref = cv2.resize(ref, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", ref, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    return send_file(io.BytesIO(buf.tobytes()), mimetype="image/jpeg")
 
 
 # ─── Internal results API (operators, full scope) ────────────────────────────
