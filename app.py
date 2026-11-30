@@ -1730,6 +1730,7 @@ def _save_inspection_record(s, sid, user_decisions=None, user_sub_decisions=None
         "template_id": s.get("template_id", ""),
         "template_name": s.get("template_name", ""),
         "recipe_version": s.get("template_version"),
+        "recipe_trial": bool(s.get("template_trial")),
         "barcode_mask": s.get("barcode_mask", ""),
         "serial": s.get("serial", ""),
         "serial_type": s.get("serial_type", ""),
@@ -2232,6 +2233,7 @@ def api_v1_verdict():
         "timestamp": doc.get("timestamp", ""),
         "template": doc.get("template_name", ""),
         "recipe_version": doc.get("recipe_version"),
+        "recipe_trial": bool(doc.get("recipe_trial")),
         "operator": doc.get("operator", ""),
         "url": f"{_public_base_url()}/r/{rid}",
     })
@@ -2385,7 +2387,7 @@ def list_templates():
     docs = _templates_col.find(q, {"_id": 0, "id": 1, "name": 1, "zones": 1,
                                    "created": 1, "barcode_mask": 1, "version": 1,
                                    "group": 1, "active_version": 1,
-                                   "versions": 1})
+                                   "versions": 1, "trial": 1})
     templates = []
     for d in docs:
         if not d.get("zones"):
@@ -2397,6 +2399,7 @@ def list_templates():
             "created": d.get("created", ""),
             "barcode_mask": d.get("barcode_mask", ""),
             "version": d.get("active_version") or d.get("version", 1),
+            "trial": bool(d.get("trial")),
             "group": d.get("group", ""),
         })
     templates.sort(key=lambda t: t.get("created", ""))
@@ -2441,6 +2444,7 @@ def load_template(tid):
         "template_id": tid,
         "template_name": meta["name"],
         "template_version": version,
+        "template_trial": bool(meta.get("trial")),
         "barcode_mask": meta.get("barcode_mask", ""),
         # Calibrated recipes inspect with their model of normal variation
         "calibration": meta.get("calibration"),
@@ -2465,6 +2469,7 @@ def load_template(tid):
         "template_name": meta["name"],
         "barcode_mask": meta.get("barcode_mask", ""),
         "version": version,
+        "trial": bool(meta.get("trial")),
         "operator_notes": meta.get("operator_notes", ""),
         "image_b64": ref_b64,
         "width": w,
@@ -2641,7 +2646,7 @@ def studio_get_recipe(tid):
         {"recipe_id": tid},
         {"_id": 0, "version": 1, "status": 1, "created_at": 1, "created_by": 1,
          "published_at": 1, "published_by": 1, "migrated": 1,
-         "published_forced": 1, "published_accepted": 1,
+         "published_forced": 1, "published_accepted": 1, "published_trial": 1,
          "ref_shared_legacy": 1}).sort("version", -1))
     draft = _draft_of(tid)
     return jsonify({
@@ -2851,9 +2856,18 @@ def studio_publish(tid):
         return jsonify({"error": "No draft"}), 404
     state = _draft_state(tid, draft)
     body = request.get_json(silent=True) or {}
-    force = bool(body.get("force"))
-    if not state["check"]["ok"]:
-        if not (force and getattr(request, "auth_role", "") == "admin"):
+    force = bool(body.get("force")) and getattr(request, "auth_role", "") == "admin"
+    check = state["check"]
+    trial = None
+    if not check["ok"]:
+        trial_reason = str(body.get("trial_reason") or "").strip()
+        if body.get("trial") and check.get("trial_ok"):
+            # Only samples are missing: a lead may put it on the line as a trial
+            if len(trial_reason) < 5:
+                return jsonify({"error": "Give a reason to publish a trial version",
+                                **state}), 409
+            trial = {"reason": trial_reason[:500], "unmet": check["shortfalls"]}
+        elif not force:
             return jsonify({"error": "Recipe is not ready to publish",
                             **state}), 409
     accepted = None
@@ -2863,11 +2877,15 @@ def studio_publish(tid):
             return jsonify({"error": "Some defect samples are not caught: accept this and give a reason to publish",
                             **state}), 409
         accepted = {"missed": state["check"]["needs_ack"], "reason": reason[:500]}
-    _activate(tid, draft, forced=not state["check"]["ok"], accepted=accepted)
-    return jsonify({"status": "ok", "version": draft["version"]})
+    _activate(tid, draft, forced=not check["ok"] and trial is None,
+              accepted=accepted, trial=trial)
+    return jsonify({"status": "ok", "version": draft["version"],
+                    "trial": trial is not None})
 
 
-def _activate(tid: str, version: dict, forced: bool = False, accepted: dict | None = None):
+def _activate(tid: str, version: dict, forced: bool = False,
+              accepted: dict | None = None, trial: dict | None = None):
+    """trial = {"reason", "unmet"}: on the line with fewer samples than required."""
     user = getattr(request, "auth_user", "")
     _versions_col.update_many({"recipe_id": tid,
                                "status": recipes_mod.STATUS_ACTIVE},
@@ -2877,9 +2895,10 @@ def _activate(tid: str, version: dict, forced: bool = False, accepted: dict | No
         {"$set": {"status": recipes_mod.STATUS_ACTIVE,
                   "published_at": recipes_mod.now_iso(),
                   "published_by": user, "published_forced": forced,
-                  "published_accepted": accepted}})
-    _templates_col.update_one({"id": tid},
-                              {"$set": recipes_mod.mirror_update(version)})
+                  "published_accepted": accepted, "published_trial": trial}})
+    upd = recipes_mod.mirror_update(version)
+    upd["trial"] = trial is not None       # shown to operators, kept with results
+    _templates_col.update_one({"id": tid}, {"$set": upd})
 
 
 @app.route("/api/recipes/<tid>/rollback/<int:ver>", methods=["POST"])
@@ -2893,7 +2912,9 @@ def studio_rollback(tid, ver):
     v = _version_doc(tid, ver)
     if not v or v["status"] != recipes_mod.STATUS_ARCHIVED:
         return jsonify({"error": f"v{ver} is not an archived version"}), 404
-    _activate(tid, v)
+    # It goes back on the line as it was published: trial stays trial.
+    _activate(tid, v, forced=bool(v.get("published_forced")),
+              accepted=v.get("published_accepted"), trial=v.get("published_trial"))
     return jsonify({"status": "ok", "version": ver})
 
 

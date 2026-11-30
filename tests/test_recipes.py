@@ -87,6 +87,25 @@ class TestModel:
         samples[0]["device"] = "Xiaomi 14"
         assert R.publish_check(v, R.sample_summary(v, samples))["ok"]
 
+    def test_missing_samples_allow_a_trial_but_hard_blockers_do_not(self):
+        v = self._version()
+        samples = [self._sample("good", "A", [0]) for _ in range(5)]
+        fresh = {"present": True, "fresh": True}
+        check = R.publish_check(v, R.sample_summary(v, samples), fresh)
+        assert not check["ok"] and check["trial_ok"] and not check["hard"]
+        assert check["blockers"] == check["shortfalls"]
+        assert any("5/15 good samples" in b for b in check["shortfalls"])
+        # no calibration, or no reference: not even a trial
+        stale = R.publish_check(v, R.sample_summary(v, samples), {"present": False})
+        assert not stale["trial_ok"] and any("Not calibrated" in b for b in stale["hard"])
+        noref = dict(v, ref_image=None)
+        assert not R.publish_check(noref, R.sample_summary(noref, samples), fresh)["trial_ok"]
+        # a complete recipe is not a trial
+        full = ([self._sample("good", d, [0]) for d in ("A", "B") * 8] +
+                [self._sample("defect", "A", [0], [(0, None)]) for _ in range(2)])
+        done = R.publish_check(v, R.sample_summary(v, full), fresh)
+        assert done["ok"] and not done["trial_ok"]
+
     def test_small_subzone_warning(self):
         zone = dict(ZONE, subzones=[{"x": 0, "y": 0, "w": 0.2, "h": 0.1, "label": "S1"}])
         v = self._version([zone])
@@ -288,6 +307,98 @@ class TestRecipeLifecycle:
         r = authed_client.get("/api/recipes/legacy01").get_json()
         assert [(v["version"], v["status"]) for v in r["versions"]] == \
             [(2, "active"), (1, "archived")]
+
+
+@pytest.mark.mongo
+class TestTrialPublish:
+    """A lead may put a recipe on the line with missing samples, as a trial."""
+
+    @pytest.fixture()
+    def lead(self, flask_app):
+        with flask_app.test_client() as c:
+            c.set_cookie("pcb_auth_key", "test-lead-key-1111")
+            yield c
+
+    def _few_samples_recipe(self, client, board, calibrate=True):
+        tid = _new_recipe(client, "New product")
+        _upload_reference(client, tid, board)
+        assert client.put(f"/api/recipes/{tid}/draft",
+                          json={"zones": [ZONE]}).status_code == 200
+        for i in range(5):
+            _add(client, tid, shoot(board, ZONE, quality=80 + i, brightness=i * 4),
+                 "good", "iPhone 13", "1")
+        if calibrate:
+            _calibrate(client, tid)
+        return tid
+
+    def test_lead_publishes_a_trial_with_a_reason(self, mongo, nn, lead, board):
+        import app as app_module
+        tid = self._few_samples_recipe(lead, board)
+        url = f"/api/recipes/{tid}/publish"
+        check = lead.get(f"/api/recipes/{tid}/draft").get_json()["check"]
+        assert check["trial_ok"] and not check["ok"]
+
+        assert lead.post(url).status_code == 409                      # plain publish
+        assert lead.post(url, json={"force": True}).status_code == 409   # not an admin
+        assert lead.post(url, json={"trial": True}).status_code == 409   # no reason
+        assert lead.post(url, json={"trial": True, "trial_reason": "abc"}).status_code == 409
+        r = lead.post(url, json={"trial": True,
+                                 "trial_reason": "New product, no defect boards yet"})
+        assert r.status_code == 200 and r.get_json()["trial"] is True
+
+        v = app_module._versions_col.find_one({"recipe_id": tid, "version": 1})
+        assert v["status"] == "active" and not v["published_forced"]
+        assert v["published_trial"]["reason"] == "New product, no defect boards yet"
+        assert any("defect samples" in u for u in v["published_trial"]["unmet"])
+        listed = {t["id"]: t for t in lead.get("/api/templates").get_json()["templates"]}
+        assert listed[tid]["trial"] is True
+        versions = lead.get(f"/api/recipes/{tid}").get_json()["versions"]
+        assert versions[0]["published_trial"]["reason"]
+
+        # the mark follows the recipe into the session and the saved result
+        load = lead.get(f"/api/templates/{tid}").get_json()
+        assert load["trial"] is True
+        rid = lead.post(f"/api/session/{load['session_id']}/save_result",
+                        json={}).get_json()["result_id"]
+        assert app_module._results_col.find_one({"result_id": rid})["recipe_trial"] is True
+
+    def test_no_trial_without_calibration(self, mongo, nn, lead, board):
+        tid = self._few_samples_recipe(lead, board, calibrate=False)
+        r = lead.post(f"/api/recipes/{tid}/publish",
+                      json={"trial": True, "trial_reason": "want it on the line"})
+        assert r.status_code == 409
+        assert r.get_json()["check"]["trial_ok"] is False
+
+    def test_full_publish_is_not_a_trial_and_rollback_keeps_the_mark(
+            self, mongo, nn, authed_client, board):
+        import app as app_module
+        tid = self._few_samples_recipe(authed_client, board)
+        authed_client.post(f"/api/recipes/{tid}/publish",
+                           json={"trial": True, "trial_reason": "first boards"})
+        # v2 gets the missing samples and is published normally
+        assert authed_client.post(f"/api/recipes/{tid}/draft").get_json()["version"] == 2
+        for i in range(10):
+            _add(authed_client, tid, shoot(board, ZONE, quality=70 + i),
+                 "good", "Xiaomi 14", str(i % 3 + 2))
+        for i in range(2):
+            out = _add(authed_client, tid, shoot(board, ZONE, defect=True, quality=90 - i),
+                       "defect", "Xiaomi 14", "9")
+            box = {"x": ZONE["x"] + 0.02, "y": ZONE["y"] + 0.02, "w": 0.05, "h": 0.05}
+            authed_client.patch(f"/api/samples/{out['samples'][0]['id']}",
+                                json={"defects": [{"box": box, "type": "wrong_part"}]})
+        _calibrate(authed_client, tid)
+        d = authed_client.get(f"/api/recipes/{tid}/draft").get_json()
+        body = {"accept_missed": True, "reason": "test data"} if d["check"]["needs_ack"] else {}
+        assert d["check"]["ok"], d["check"]
+        r = authed_client.post(f"/api/recipes/{tid}/publish", json=body)
+        assert r.status_code == 200 and r.get_json()["trial"] is False
+        assert app_module._templates_col.find_one({"id": tid})["trial"] is False
+        assert authed_client.get(f"/api/templates/{tid}").get_json()["trial"] is False
+        # back to v1: it is a trial again
+        assert authed_client.post(f"/api/recipes/{tid}/rollback/1").status_code == 200
+        assert app_module._templates_col.find_one({"id": tid})["trial"] is True
+        v1 = app_module._versions_col.find_one({"recipe_id": tid, "version": 1})
+        assert v1["published_trial"]["reason"] == "first boards"
 
 
 @pytest.mark.mongo

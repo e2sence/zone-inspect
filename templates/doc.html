@@ -611,6 +611,18 @@
                             in the version list. Fewer than 3 different good boards and samples shot from an unusual
                             angle are warnings. A lead publishes on their own once nothing blocks; an admin may publish
                             with unmet requirements.</p>
+                        <h4>Trial publishing</h4>
+                        <p>A new product often has no defect boards yet and only a few good ones. When the only
+                            thing missing is samples, step 7 offers <span class="kw">Publish as trial</span>: the lead
+                            gives a reason and the version goes to the line. A reference, zones and an up-to-date
+                            calibration are still required (calibration needs at least 5 good samples per zone).</p>
+                        <ul>
+                            <li>Nobody has checked that a trial version catches defects, and with few good samples
+                                it rejects good boards more often. Treat its verdicts with care.</li>
+                            <li>The version list, the operator's screen, History and the result page show the
+                                <span class="kw">trial</span> mark; the reason and what was missing are kept with the version.</li>
+                            <li>Keep adding samples and publish the next version normally — it is no longer a trial.</li>
+                        </ul>
                         <h4>Changing the reference</h4>
                         <p>Samples are tied to the reference they were aligned to. After a new reference, re-align
                             them with one click in step 4; until then they are not counted.</p>
@@ -995,6 +1007,8 @@ curl -s "$HOST/api/v1/results"
                                 (unchecked zones)</li>
                             <li><code>"verdict": "not_inspected"</code> — no saved inspection for this serial</li>
                         </ul>
+                        <p><code>"recipe_trial": true</code> means the board was inspected with a trial recipe
+                            (published with fewer samples than required). The verdict is unchanged.</p>
                         <p>The answer also has <code>problem_zones</code>, <code>template</code>,
                             <code>operator</code>, <code>timestamp</code>, <code>inspections</code> (how many
                             times this serial was inspected) and <code>url</code> — a page with the result
@@ -1111,6 +1125,8 @@ curl -s "$HOST/api/v1/results"
                                 <b>not</b> a pass.</li>
                             <li>A board that was never inspected is <b>not</b> a pass, and neither is a board whose
                                 serial number was not read during the inspection.</li>
+                            <li>A board inspected with a <b>trial</b> recipe is judged the same way; the log line
+                                reads <code>recipe=Board-X v1 (trial)</code>.</li>
                         </ul>
                         <h4>Output</h4>
                         <p>A good board:</p>
@@ -1476,6 +1492,20 @@ key = apk_...
                             версией и видна в списке версий. Меньше 3 разных исправных плат и образцы, снятые с необычного
                             ракурса, — предупреждения. Ведущий публикует сам, когда ничего не блокирует; админ может
                             опубликовать и с невыполненными требованиями.</p>
+                        <h4>Пробная публикация</h4>
+                        <p>У нового изделия часто ещё нет плат с дефектами и мало исправных. Когда не хватает
+                            только образцов, на шаге 7 появляется кнопка <span class="kw">Publish as trial</span>:
+                            ведущий указывает причину, и версия уходит на линию. Эталон, зоны и актуальная калибровка
+                            по-прежнему обязательны (для калибровки нужно не меньше 5 хороших образцов на зону).</p>
+                        <ul>
+                            <li>Никто не проверил, что пробная версия ловит дефекты, а при малом числе хороших
+                                образцов она чаще бракует исправные платы. К её вердиктам относитесь осторожно.</li>
+                            <li>В списке версий, на экране оператора, в Истории и на странице результата стоит
+                                пометка <span class="kw">trial</span>; причина и перечень недостающего сохраняются
+                                вместе с версией.</li>
+                            <li>Продолжайте добавлять образцы и опубликуйте следующую версию обычным образом — она
+                                уже не будет пробной.</li>
+                        </ul>
                         <h4>Смена эталона</h4>
                         <p>Образцы привязаны к эталону, по которому выровнены. После замены эталона выровняйте их
                             заново одной кнопкой на шаге 4; до этого они не учитываются.</p>
@@ -1862,6 +1892,8 @@ curl -s "$HOST/api/v1/results"
                                 <code>incomplete</code> (есть непроверенные зоны)</li>
                             <li><code>"verdict": "not_inspected"</code> — сохранённой проверки с таким номером нет</li>
                         </ul>
+                        <p><code>"recipe_trial": true</code> означает, что плату проверяли по пробному рецепту
+                            (опубликованному с нехваткой образцов). На вердикт это не влияет.</p>
                         <p>В ответе также есть <code>problem_zones</code>, <code>template</code>,
                             <code>operator</code>, <code>timestamp</code>, <code>inspections</code> (сколько раз
                             проверяли этот номер) и <code>url</code> — страница результата для людей
@@ -1979,6 +2011,8 @@ curl -s "$HOST/api/v1/results"
                                 непроверенными зонами, годными <b>не</b> считаются.</li>
                             <li>Плата, которую не проверяли, годной <b>не</b> считается — как и плата, чей
                                 серийный номер не был считан при проверке.</li>
+                            <li>Плата, проверенная по <b>пробному</b> рецепту, оценивается так же; в логе строка
+                                выглядит как <code>recipe=Board-X v1 (trial)</code>.</li>
                         </ul>
                         <h4>Вывод</h4>
                         <p>Годная плата:</p>

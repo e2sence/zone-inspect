@@ -147,8 +147,11 @@
             const acc = v.published_accepted;
             const accepted = acc ? `<span class="st-muted" title="${esc((acc.missed || []).join('\n'))}">⚠ published with missed defects: ${esc(acc.reason)}</span>` : '';
             const forced = v.published_forced ? '<span class="st-muted">⚠ published by admin with unmet requirements</span>' : '';
+            const tr = v.published_trial;
+            const trial = tr ? `<span class="st-muted" title="${esc((tr.unmet || []).join('\n'))}">⚠ trial, not enough samples: ${esc(tr.reason)}</span>` : '';
+            const trialChip = tr && v.status !== 'draft' ? ' <span class="chip warn">trial</span>' : '';
             const btn = v.status === 'archived' ? `<button data-rollback="${v.version}">Put back on the line</button>` : '';
-            return `<li><div class="top"><b>v${v.version}</b>${chip}</div><span class="st-muted">${when}</span>${legacy}${accepted}${forced}${btn}</li>`;
+            return `<li><div class="top"><b>v${v.version}</b><span>${chip}${trialChip}</span></div><span class="st-muted">${when}</span>${legacy}${accepted}${trial}${forced}${btn}</li>`;
         }).join('');
         el.querySelectorAll('[data-rollback]').forEach(b => b.addEventListener('click', () =>
             confirmClick(b, `Confirm: v${b.dataset.rollback} goes live`, async () => {
@@ -776,7 +779,12 @@
         const ack = c.needs_ack || [];
         $('publish-check').innerHTML = `
             ${c.ok && !ack.length ? '<p class="chip ok" style="margin-bottom:8px">Ready to publish</p>' : ''}
-            ${c.blockers.length ? `<p class="st-muted">Must be fixed before publishing:</p><ul class="st-list bad">${c.blockers.map(b => `<li>${esc(b)}</li>`).join('')}</ul>` : ''}
+            ${c.blockers.length ? `<p class="st-muted">${c.trial_ok ? 'Missing for a full publish:' : 'Must be fixed before publishing:'}</p><ul class="st-list bad">${c.blockers.map(b => `<li>${esc(b)}</li>`).join('')}</ul>` : ''}
+            ${c.trial_ok ? `<div class="st-ack"><p class="st-muted">Only samples are missing, so this version can go to the line as a <b>trial</b>.
+                Nobody has checked that it catches defects, and with few good samples it may reject good boards more often.
+                Operators and saved results will show it as a trial. Add samples and publish the next version when you can.</p>
+                <input type="text" id="trial-reason" maxlength="500" placeholder="Reason (kept with the version), e.g. new product, no defect boards yet">
+                </div>` : ''}
             ${ack.length ? `<div class="st-ack"><p class="st-muted">Calibration does not catch every defect sample:</p>
                 <ul class="st-list warn">${ack.map(a => `<li>${esc(a)}</li>`).join('')}</ul>
                 <label class="st-row"><input type="checkbox" id="ack-missed"> I accept that boards like these may pass as OK</label>
@@ -790,17 +798,25 @@
         if (ack.length) ['ack-missed', 'ack-reason'].forEach(id => $(id).addEventListener('input', () => {
             $('btn-publish').disabled = !c.ok || !ackOk();
         }));
+        const trialBtn = $('btn-publish-trial');
+        trialBtn.classList.toggle('hidden', !c.trial_ok);
+        const trialOk = () => !!c.trial_ok && $('trial-reason').value.trim().length >= 5 && ackOk();
+        trialBtn.disabled = !trialOk();
+        ['trial-reason', 'ack-missed', 'ack-reason'].forEach(id => {
+            if (c.trial_ok && $(id)) $(id).addEventListener('input', () => { trialBtn.disabled = !trialOk(); });
+        });
         const force = $('btn-publish-force');
         if (force) force.classList.toggle('hidden', c.ok);
         $('publish-confirm').classList.add('hidden');
     }
 
-    async function publish(force) {
+    async function publish(force, trial) {
         try {
             const json = { force: !!force };
+            if (trial) { json.trial = true; json.trial_reason = $('trial-reason').value.trim(); }
             if ($('ack-missed')) { json.accept_missed = $('ack-missed').checked; json.reason = $('ack-reason').value.trim(); }
             await api(`/api/recipes/${rec.id}/publish`, { method: 'POST', json });
-            toast(`v${draft.version} is live`, 'success');
+            toast(`v${draft.version} is live${trial ? ' as a trial' : ''}`, 'success');
             openRecipe(rec.id);
         } catch (e) {
             if (e.data && e.data.check) { applyState(e.data); renderPublish(); }
@@ -808,6 +824,8 @@
         }
     }
     $('btn-publish').addEventListener('click', e => confirmClick(e.currentTarget, `Confirm: publish v${draft.version}`, () => publish(false)));
+    $('btn-publish-trial').addEventListener('click', e =>
+        confirmClick(e.currentTarget, `Confirm: publish v${draft.version} as a trial`, () => publish(false, true)));
     if ($('btn-publish-force')) $('btn-publish-force').addEventListener('click', e =>
         confirmClick(e.currentTarget, 'Confirm: publish with unmet requirements', () => publish(true)));
     $('btn-discard-draft').addEventListener('click', e => confirmClick(e.currentTarget, 'Confirm: discard draft', async () => {

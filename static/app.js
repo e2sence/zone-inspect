@@ -1994,7 +1994,7 @@
                     card.className = 'tpl-card';
                     const maskBadge = t.barcode_mask ? `<span style="background:var(--accent-dim);color:var(--accent);padding:0 4px;border-radius:2px;font-size:11px;font-family:var(--mono)">${esc(t.barcode_mask)}*</span>` : '';
                     card.innerHTML = `
-                <div style="display:flex;gap:4px;align-items:center"><span class="tpl-name">${esc(t.name)}</span>${maskBadge}<span style="color:var(--muted);font-size:11px">v${t.version}</span></div>
+                <div style="display:flex;gap:4px;align-items:center"><span class="tpl-name">${esc(t.name)}</span>${maskBadge}<span style="color:var(--muted);font-size:11px">v${t.version}</span>${t.trial ? '<span style="color:var(--warn);font-size:11px">trial</span>' : ''}</div>
                 <span class="tpl-meta">Zones: ${t.zone_count}</span>
                 <div class="tpl-actions">
                     <button class="tpl-btn load" data-id="${esc(t.id)}">Load</button>
@@ -2046,6 +2046,7 @@
                     if (currentTemplateName) {
                         document.getElementById('recipe-badge-name').textContent = currentTemplateName;
                         document.getElementById('recipe-badge-version').textContent = d.version ? `v${d.version}` : '';
+                        document.getElementById('recipe-badge-trial').classList.toggle('hidden', !d.trial);
                         const notes = document.getElementById('recipe-notes');
                         notes.textContent = d.operator_notes || '';
                         notes.classList.toggle('hidden', !d.operator_notes);
@@ -2294,7 +2295,7 @@
 
             // Stats row
             const statsRow = row.querySelector('.hd-stats-row');
-            const recipeStat = r.template_name ? `<div class="hd-stat-card"><div class="hd-stat-val" style="color:var(--accent);font-size:11px">${r.template_name}${r.recipe_version ? ' v' + r.recipe_version : ''}</div><div class="hd-stat-label">Recipe</div></div>` : '';
+            const recipeStat = r.template_name ? `<div class="hd-stat-card"><div class="hd-stat-val" style="color:var(--accent);font-size:11px">${r.template_name}${r.recipe_version ? ' v' + r.recipe_version : ''}${r.recipe_trial ? ' (trial)' : ''}</div><div class="hd-stat-label">Recipe</div></div>` : '';
             // Extract sensitivity from first zone that has it
             const _sensZone = zones.find(z => z.zone_sensitivity != null);
             const _zSens = _sensZone ? _sensZone.zone_sensitivity.toFixed(2) : null;
@@ -2501,7 +2502,7 @@
                     <div class="pp-meta">
                         <div class="pp-meta-cell"><span class="pp-meta-label">Serial</span><span class="pp-meta-val">${r.serial || '—'}</span></div>
                         <div class="pp-meta-cell"><span class="pp-meta-label">Type</span><span class="pp-meta-val">${r.serial_type || '—'}</span></div>
-                        <div class="pp-meta-cell"><span class="pp-meta-label">Recipe</span><span class="pp-meta-val">${r.template_name || '—'}${r.recipe_version ? ' v' + r.recipe_version : ''}</span></div>
+                        <div class="pp-meta-cell"><span class="pp-meta-label">Recipe</span><span class="pp-meta-val">${r.template_name || '—'}${r.recipe_version ? ' v' + r.recipe_version : ''}${r.recipe_trial ? ' (trial)' : ''}</span></div>
                         <div class="pp-meta-cell"><span class="pp-meta-label">Date</span><span class="pp-meta-val">${ts}</span></div>
                         <div class="pp-meta-cell"><span class="pp-meta-label">Operator</span><span class="pp-meta-val">${r.operator || '—'}</span></div>
                         <div class="pp-meta-cell"><span class="pp-meta-label">Zones</span><span class="pp-meta-val">${r.zones_checked || 0}/${r.zones_total || 0}</span></div>

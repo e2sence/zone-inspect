@@ -80,6 +80,16 @@ def test_pass(stub, tmp_path):
     assert key == "apk_k"
 
 
+def test_trial_recipe_passes_with_a_mark(stub, tmp_path):
+    _answer(stub)
+    assert "recipe=Board-X v3" in _run("SN1", _ini(tmp_path, stub.url))[1]
+    _answer(stub, recipe_trial=True)
+    code, lines = _run("SN1", _ini(tmp_path, stub.url))
+    assert code == 0
+    assert "recipe=Board-X v3 (trial)" in lines
+    assert lines[-1] == "EXIT WITH ERRORLEVEL==0"
+
+
 def test_defect(stub, tmp_path):
     _answer(stub, verdict="fail", reason="defect",
             problem_zones=[{"label": "IC U5", "status": "defect"}])

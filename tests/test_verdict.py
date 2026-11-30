@@ -124,6 +124,14 @@ class TestVerdictApi:
         assert data["url"].endswith("/r/vt_pass_1")
         assert (data["template"], data["operator"]) == ("Board-X", "op1")
 
+    def test_trial_recipe_is_marked(self, client):
+        self._add("vt_trial", "VT-150", "2026-11-26T10:00:00.000000",
+                  recipe_trial=True)
+        data = self._get(client, "serial=VT-150")[1]
+        assert (data["verdict"], data["recipe_trial"]) == ("pass", True)
+        self._add("vt_full", "VT-151", "2026-11-26T10:00:00.000000")
+        assert self._get(client, "serial=VT-151")[1]["recipe_trial"] is False
+
     def test_latest_inspection_counts(self, client):
         self._add("vt_old", "VT-200", "2026-11-25T10:00:00.000000",
                   [_zone("Z1", "defect")], "defect")

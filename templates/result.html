@@ -81,7 +81,7 @@
 
         <dl>
             <dt>Recipe</dt>
-            <dd>{{ r.template_name or '—' }}{% if r.recipe_version %} · version {{ r.recipe_version }}{% endif %}</dd>
+            <dd>{{ r.template_name or '—' }}{% if r.recipe_version %} · version {{ r.recipe_version }}{% endif %}{% if r.recipe_trial %} · <span class="st-warn">trial (published with fewer samples than required)</span>{% endif %}</dd>
             <dt>Operator</dt>
             <dd>{{ r.operator or '—' }}</dd>
             <dt>Saved</dt>

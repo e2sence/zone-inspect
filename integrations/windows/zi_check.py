@@ -154,8 +154,10 @@ def report(data):
     say("VERDICT=%s" % ("PASS" if passed else "FAIL"))
     say("reason=%s" % REASON_TEXT.get(reason, reason or "unknown"))
     version = data.get("recipe_version")
-    say("recipe=%s%s" % (data.get("template", ""),
-                         " v%s" % version if version else ""))
+    # "(trial)": the recipe went to the line with fewer samples than required.
+    say("recipe=%s%s%s" % (data.get("template", ""),
+                           " v%s" % version if version else "",
+                           " (trial)" if data.get("recipe_trial") else ""))
     say("operator=%s" % data.get("operator", ""))
     say("inspected=%s (UTC+8)" % str(data.get("timestamp", ""))[:19])
     say("zones=%s/%s checked" % (data.get("zones_checked", "?"),
