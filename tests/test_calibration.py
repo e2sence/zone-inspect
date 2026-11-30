@@ -194,3 +194,118 @@ def test_fingerprint_tracks_samples_and_geometry(setup):
     assert C.fingerprint(v, s) == fp
     assert C.fingerprint(v, [dict(s[0], excluded=True)]) != fp
     assert C.fingerprint({"ref_image": "r", "zones": [dict(ZONE, x=0.11)]}, s) != fp
+
+
+# ─── Part in place ───────────────────────────────────────────────────────────
+
+def test_presence_counts_as_caught_without_features():
+    """A sample marked Missing that the anomaly score lets through is still
+    caught when the part-in-place check works — and not when it is off."""
+    import calibration as C
+
+    def calib(active):
+        return {"margin": 1.1, "zones": [{
+            "zone": 0, "label": "Z1", "good_scores": [1.0, 1.2],
+            "defects": [{"sample_id": "m1", "score": 1.1, "sub_scores": [1.0], "subzone": 0},
+                        {"sample_id": "m2", "score": 1.0, "sub_scores": [0.9], "subzone": 0}],
+            "subzones": [{"label": "S1", "critical": True, "good_scores": [1.0, 1.1]}],
+            "presence": {"active": active, "n_good": 2, "n_missing": 2, "missing_ids": ["m1", "m2"],
+                         "wrong_side": [] if active else [{"sample_id": "m2", "kind": "defect", "score": -1.0}]}}]}
+
+    on = C.apply_margin(calib(True))
+    assert on["zones"][0]["caught"] == 2 and on["zones"][0]["subzones"][0]["caught"] == 2
+    assert on["missed"] == 0
+    assert all(d["status"] == "ok" for d in on["zones"][0]["defects"])      # the score alone misses them
+    off = C.apply_margin(calib(False))
+    assert off["zones"][0]["caught"] == 0
+    assert any("part-in-place check is off" in m for m in off["missed_detail"])
+
+
+def test_presence_report_needs_every_sample_on_its_side():
+    import calibration as C
+    g = [np.array([0.0, 0.0], np.float32) + i * 0.1 for i in range(5)]
+    m = [np.array([5.0, 0.0], np.float32) + i * 0.1 for i in range(2)]
+    rep = C.presence_report(g, m, list("abcde"), ["x", "y"])
+    assert rep["active"] and max(rep["good_scores"]) < 0 < min(rep["missing_scores"])
+    stray = C.presence_report(g + [np.array([5.05, 0.0], np.float32)], m, list("abcdef"), ["x", "y"])
+    assert not stray["active"]
+    # the stray also drags its neighbours over: what matters is that it is named
+    assert {"sample_id": "f", "kind": "good", "score": stray["good_scores"][-1]} in stray["wrong_side"]
+
+
+@pytest.fixture(scope="module")
+def presence(setup):
+    """The same board, with the defect samples marked Missing (+ one mislabelled good photo)."""
+    C, nn, board, sift, version, _, _ = setup
+    photos = {}
+
+    def sample(i, kind, jpg, mark=False):
+        img = cv2.imdecode(np.frombuffer(jpg, np.uint8), 1)
+        H, _ = nn.estimate_homography(board, img, sift)
+        photos[str(i)] = img
+        s = {"id": str(i), "kind": kind, "aligned": True, "excluded": False,
+             "align": {"H": H.tolist()}, "defects": []}
+        if mark:
+            s["defects"] = [{"zone": 0, "subzone": 0, "type": "missing",
+                             "box": {"x": ZONE["x"] + 0.05, "y": ZONE["y"] + 0.06, "w": 0.08, "h": 0.1}}]
+        return s
+
+    goods = [sample(i, "good", shoot(board, ZONE, quality=70 + i * 2, brightness=(i % 4) * 5)) for i in range(8)]
+    missing = [sample(100 + i, "defect", shoot(board, ZONE, defect=True, quality=85 - i), True) for i in range(3)]
+    stray = sample(200, "defect", shoot(board, ZONE, quality=83, brightness=5), True)   # nothing is missing here
+    load = lambda s: photos[s["id"]]
+    return C, nn, board, sift, version, C.calibrate(version, goods + missing, load), \
+        C.calibrate(version, goods + missing + [stray], load)
+
+
+def test_presence_check_built_from_missing_samples(presence):
+    C, nn, board, sift, version, (calib, blobs), _ = presence
+    z = calib["zones"][0]
+    p = z["presence"]
+    assert p["active"] and p["n_good"] == 8 and p["n_missing"] == 3 and not p["wrong_side"]
+    assert max(p["good_scores"]) < 0 < min(p["missing_scores"])
+    assert all(d["presence_score"] > 0 for d in z["defects"])
+    # Inspection: the verdict does not depend on the anomaly limit any more
+    lenient = dict(z, t_ok=1e9, t_def=1e9)
+    model = C.ZoneModel(ZONE, version["ref_size"], lenient, blobs[0])
+
+    def run(jpg):
+        img = cv2.imdecode(np.frombuffer(jpg, np.uint8), 1)
+        H, _ = nn.estimate_homography(board, img, sift)
+        return model.inspect(img, H)
+
+    good = run(shoot(board, ZONE, quality=88, brightness=8))
+    bad = run(shoot(board, ZONE, defect=True, quality=88))
+    assert good["status"] == "ok" and good["presence"]["status"] == "present"
+    assert bad["status"] == "defect" and bad["presence"]["status"] == "missing"
+
+
+def test_presence_check_off_when_samples_do_not_separate(presence):
+    C, nn, board, sift, version, _, (calib, blobs) = presence
+    z = calib["zones"][0]
+    p = z["presence"]
+    assert not p["active"]
+    assert ("200", "defect") in [(w["sample_id"], w["kind"]) for w in p["wrong_side"]]
+    sus = {x["sample_id"]: x for x in z["suspects"]}
+    assert any("looks like the good samples" in r for r in sus["200"]["reasons"])
+    assert any("part-in-place check is off" in m for m in calib["missed_detail"])
+    assert "pres_good" not in np.load(__import__("io").BytesIO(blobs[0])).files
+    model = C.ZoneModel(ZONE, version["ref_size"], z, blobs[0])
+    assert model.presence is None
+
+
+def test_no_presence_check_without_missing_marks(setup):
+    C, *_, calib, blobs = setup
+    assert "presence" not in calib["zones"][0]
+    model = C.ZoneModel(ZONE, [1200, 900], calib["zones"][0], blobs[0])
+    assert model.presence is None
+
+
+def test_fingerprint_tracks_missing_marks():
+    import calibration as C
+    v = {"ref_image": "r", "zones": [ZONE]}
+    box = {"x": 0.1, "y": 0.1, "w": 0.1, "h": 0.1}
+    s = lambda t: [{"id": "1", "kind": "defect", "aligned": True, "defects": [{"box": box, "type": t}]}]
+    legacy = [{"id": "1", "kind": "defect", "aligned": True, "defects": [{"box": box}]}]
+    assert C.fingerprint(v, s("shifted")) == C.fingerprint(v, legacy)     # older calibrations stay valid
+    assert C.fingerprint(v, s("missing")) != C.fingerprint(v, s("shifted"))

@@ -44,6 +44,7 @@ MARGIN_RANGE = (0.50, 2.50)   # OK limit ÷ worst good score, per zone
 DEFECT_BAND = 1.25         # DEFECT above t_ok × DEFECT_BAND
 MIN_GOOD_TO_CALIBRATE = 5
 VIEW_DEVIATION_MAX = 20.0  # degrees from the typical viewpoint of the good samples
+PRESENCE_MIN_MISSING = 2   # defect samples marked "missing" a zone needs for the part-in-place check
 VIEW_GOOD = 10.0           # live hint on the phone is green up to here
 
 
@@ -240,6 +241,43 @@ def scores(raw_map, norm, valid, geom: ZoneGeom):
     return zone, subs, m
 
 
+# ─── Part in place ───────────────────────────────────────────────────────────
+# A missing part whose position floats from board to board (a wire clip over a
+# relay) is not unusual anywhere: at every spot some good boards show the bare
+# surface too. So next to the anomaly model a zone with defect samples marked
+# "missing" gets a second check: is the photo, as a whole, closer to the good
+# samples or to the ones where the part is missing?
+
+def descriptor(f: torch.Tensor, valid) -> np.ndarray:
+    """One vector for the whole zone: mean patch descriptor over the valid cells."""
+    v = torch.from_numpy(np.asarray(valid, bool))
+    cells = f[:, v] if bool(v.any()) else f.reshape(f.shape[0], -1)
+    return cells.mean(1).numpy().astype(np.float32)
+
+
+def presence_score(v, goods, missing) -> float:
+    """> 0: closer to the samples with the part missing than to the good ones."""
+    near = lambda bank: min(float(np.linalg.norm(v - b)) for b in bank)
+    return near(goods) - near(missing)
+
+
+def presence_report(GV: list, MV: list, good_ids: list, missing_ids: list) -> dict:
+    """Each sample is scored against all the others. The check is switched on
+    only when every sample lands on its own side."""
+    good_scores = [round(presence_score(v, GV[:i] + GV[i + 1:], MV), 4) for i, v in enumerate(GV)]
+    miss_scores = [round(presence_score(v, GV, MV[:i] + MV[i + 1:]), 4) for i, v in enumerate(MV)]
+    wrong = ([{"sample_id": i, "kind": "good", "score": sc} for i, sc in zip(good_ids, good_scores) if sc > 0]
+             + [{"sample_id": i, "kind": "defect", "score": sc} for i, sc in zip(missing_ids, miss_scores) if sc <= 0])
+    return {"active": not wrong, "n_good": len(GV), "n_missing": len(MV),
+            "good_scores": good_scores, "missing_scores": miss_scores,
+            "missing_ids": list(missing_ids), "wrong_side": wrong}
+
+
+def _presence_catches(z: dict, d: dict) -> bool:
+    p = z.get("presence") or {}
+    return bool(p.get("active")) and d.get("sample_id") in p.get("missing_ids", [])
+
+
 # ─── Thresholds ──────────────────────────────────────────────────────────────
 
 def thresholds(good_scores, margin):
@@ -273,7 +311,7 @@ def apply_margin(calib: dict, margin: float | None = None, zone_margins: dict | 
         z["false_alarms"] = sum(s > z["t_ok"] for s in z["good_scores"])
         for d in z["defects"]:
             d["status"] = status_of(d["score"], z["t_ok"], z["t_def"])
-        z["caught"] = sum(d["status"] != "ok" for d in z["defects"])
+        z["caught"] = sum(d["status"] != "ok" or _presence_catches(z, d) for d in z["defects"])
         z["margin_to_defects"] = (round(min(d["score"] for d in z["defects"]) / z["t_ok"], 3)
                                   if z["defects"] and z["t_ok"] else None)
         for j, sz in enumerate(z["subzones"]):
@@ -283,10 +321,14 @@ def apply_margin(calib: dict, margin: float | None = None, zone_margins: dict | 
             for d in mine:
                 d["sub_status"] = status_of(d["sub_scores"][j], sz["t_ok"], sz["t_def"])
             sz["defects"] = len(mine)
-            sz["caught"] = sum(d["sub_status"] != "ok" for d in mine)
+            sz["caught"] = sum(d["sub_status"] != "ok" or _presence_catches(z, d) for d in mine)
             if sz["critical"] and sz["caught"] < sz["defects"]:
                 missed_detail.append(f"{z['label']} / {sz['label']} (critical): "
                                      f"{sz['defects'] - sz['caught']} of {sz['defects']} defect samples pass as OK")
+        p = z.get("presence")
+        if p and not p["active"]:
+            missed_detail.append(f"{z['label']}: the part-in-place check is off — {len(p['wrong_side'])} "
+                                 "sample(s) look like the other kind")
         if z["caught"] < len(z["defects"]):
             missed_detail.insert(0, f"{z['label']}: {len(z['defects']) - z['caught']} of "
                                     f"{len(z['defects'])} defect samples pass as OK")
@@ -299,8 +341,15 @@ def apply_margin(calib: dict, margin: float | None = None, zone_margins: dict | 
 
 def fingerprint(version: dict, samples: list) -> str:
     """Changes when the reference, zone geometry or the samples used change."""
-    used = sorted((s["id"], s["kind"], bool(s.get("excluded")),
-                   json.dumps([d.get("box") for d in s.get("defects", [])], sort_keys=True))
+    def marks(s):
+        # The type is added only for "missing" marks (they switch the
+        # part-in-place check on), so older calibrations stay up to date.
+        ds = s.get("defects", [])
+        out = [d.get("box") for d in ds]
+        if any(d.get("type") == "missing" for d in ds):
+            out.append([d.get("type") for d in ds])
+        return json.dumps(out, sort_keys=True)
+    used = sorted((s["id"], s["kind"], bool(s.get("excluded")), marks(s))
                   for s in samples if s.get("aligned"))
     geo = [(round(z["x"], 4), round(z["y"], 4), round(z["w"], 4), round(z["h"], 4),
             [(round(s["x"], 4), round(s["y"], 4), round(s["w"], 4), round(s["h"], 4), bool(s.get("critical")))
@@ -421,6 +470,31 @@ def calibrate(version: dict, samples: list, load_photo, progress=lambda msg, fra
             drows.append({"sample_id": s["id"], "score": round(zsc, 4), "view_dev": dev[s["id"]],
                           "sub_scores": [round(x, 4) for x in subs],
                           "subzone": sub_j, "in_box": bool(in_box)})
+        suspects = _suspects([s for s, _, _ in goods], good_scores, dev,
+                             [(s, r["score"]) for (s, _, _), r in zip(defects, drows)])
+        presence, GV, MV = None, [], []
+        miss = [k for k, (s, _, _) in enumerate(defects)
+                if any(d.get("zone") == zi and d.get("type") == "missing" for d in s.get("defects", []))]
+        if len(miss) >= PRESENCE_MIN_MISSING:
+            GV = [descriptor(f, geom.valid_mask(cov)) for f, (_, _, cov) in zip(FG, goods)]
+            MV = [descriptor(FD[k], geom.valid_mask(defects[k][2])) for k in miss]
+            presence = presence_report(GV, MV, [s["id"] for s, _, _ in goods],
+                                       [defects[k][0]["id"] for k in miss])
+            for k, sc in zip(miss, presence["missing_scores"]):
+                drows[k]["presence_score"] = sc
+            by_id = {s["id"]: (s, r) for (s, _, _), r in
+                     list(zip(goods, [{"score": g} for g in good_scores])) + list(zip(defects, drows))}
+            for w in presence["wrong_side"]:
+                smp, row = by_id[w["sample_id"]]
+                reason = ("part-in-place check: looks like the samples with the part missing"
+                          if w["kind"] == "good" else "part-in-place check: looks like the good samples")
+                hit = next((x for x in suspects if x["sample_id"] == w["sample_id"]), None)
+                if hit:
+                    hit["reasons"].append(reason)
+                else:
+                    suspects.append({"sample_id": w["sample_id"], "kind": w["kind"], "score": row["score"],
+                                     "view_dev": dev.get(w["sample_id"]), "device": smp.get("device"),
+                                     "reasons": [reason]})
         calib["zones"].append({
             "zone": zi, "label": label, "grid": list(geom.grid),
             "in_w": geom.in_w, "in_h": geom.in_h,
@@ -429,15 +503,17 @@ def calibrate(version: dict, samples: list, load_photo, progress=lambda msg, fra
             "good_view_dev": [dev[s["id"]] for s, _, _ in goods],
             "view": ({"typical": [round(float(x), 5) for x in typical],
                       "normal": [round(float(x), 5) for x in normal]} if typical is not None else None),
-            "suspects": _suspects([s for s, _, _ in goods], good_scores, dev,
-                                  [(s, r["score"]) for (s, _, _), r in zip(defects, drows)]),
+            "suspects": suspects,
             "defects": drows,
+            **({"presence": presence} if presence else {}),
             "subzones": [{"label": sz.get("label", f"S{j + 1}"), "critical": bool(sz.get("critical")),
                           "good_scores": [g[j] for g in good_sub]}
                          for j, sz in enumerate(geom.subzones)],
         })
         buf = io.BytesIO()
-        np.savez_compressed(buf, bank=torch.stack(FG).numpy().astype(np.float16), norm=norm)
+        extra = ({"pres_good": np.stack(GV), "pres_missing": np.stack(MV)}
+                 if presence and presence["active"] else {})
+        np.savez_compressed(buf, bank=torch.stack(FG).numpy().astype(np.float16), norm=norm, **extra)
         blobs[zi] = buf.getvalue()
     return apply_margin(calib, margin, zone_margins), blobs
 
@@ -482,6 +558,10 @@ class ZoneModel:
         self.bank = [torch.from_numpy(b.astype(np.float32)) for b in data["bank"]]
         self.norm = data["norm"].astype(np.float32)
         self.cal = zcal
+        self.presence = None
+        if (zcal.get("presence") or {}).get("active") and "pres_good" in data.files:
+            self.presence = (list(data["pres_good"].astype(np.float32)),
+                             list(data["pres_missing"].astype(np.float32)))
 
     def inspect(self, photo, H):
         """→ dict with status, score, thresholds, maps and subzone outcomes,
@@ -490,8 +570,9 @@ class ZoneModel:
         if share < ZONE_COVERAGE_MIN:
             return None
         crop = self.geom.crop(photo, H)
-        m_raw = anomaly_map(features(crop, self.geom), self.bank)
-        zsc, subs, m = scores(m_raw, self.norm, self.geom.valid_mask(cov), self.geom)
+        f = features(crop, self.geom)
+        valid = self.geom.valid_mask(cov)
+        zsc, subs, m = scores(anomaly_map(f, self.bank), self.norm, valid, self.geom)
         t_ok, t_def = self.cal["t_ok"], self.cal["t_def"]
         sub_out = []
         view = self.cal.get("view")
@@ -505,7 +586,14 @@ class ZoneModel:
             sub_out.append({"index": j, "label": sz["label"], "critical": sz["critical"],
                             "score": round(subs[j], 3), "t_ok": sz["t_ok"], "t_def": sz["t_def"],
                             "status": status_of(subs[j], sz["t_ok"], sz["t_def"])})
-        return {"status": status_of(zsc, t_ok, t_def), "score": round(zsc, 3),
+        status = status_of(zsc, t_ok, t_def)
+        presence = None
+        if self.presence:
+            ps = presence_score(descriptor(f, valid), *self.presence)
+            presence = {"score": round(ps, 3), "status": "missing" if ps > 0 else "present"}
+            if ps > 0:
+                status = "defect"
+        return {"status": status, "presence": presence, "score": round(zsc, 3),
                 "t_ok": t_ok, "t_def": t_def, "coverage": round(share, 3),
                 "map": m, "crop": crop, "subzones": sub_out, "view_dev": view_dev,
                 "area_pct": round(100.0 * float((m > t_ok).mean()), 2)}

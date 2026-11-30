@@ -1324,6 +1324,9 @@ def _check_zone_calibrated(s: dict, photo, from_mobile: bool, photo_path,
         verdict = {"ok": "OK ✅ — within the normal variation of the good samples",
                    "warn": "Warning ⚠️ — unusual area, check it",
                    "defect": "Defect ❌ — outside the normal variation"}[res["status"]]
+        presence = res.get("presence")
+        if presence and presence["status"] == "missing":
+            verdict = "Defect ❌ — a part is missing: the zone looks like the defect samples marked Missing"
         view_dev = res.get("view_dev")
         off_angle = view_dev is not None and view_dev > calibration_mod.VIEW_DEVIATION_MAX
         result["view_dev"] = view_dev
@@ -1375,7 +1378,7 @@ def _check_zone_calibrated(s: dict, photo, from_mobile: bool, photo_path,
             "defect_info": {"status": status, "defect_pct": res["area_pct"], "verdict": verdict},
             "subzone_results": sub_results,
             "anomaly": {"score": res["score"], "t_ok": res["t_ok"], "t_def": res["t_def"],
-                        "mode": "calibrated"},
+                        "mode": "calibrated", **({"presence": presence} if presence else {})},
         }
         result["defect"] = {
             "status": status, "verdict": verdict,
@@ -1384,7 +1387,8 @@ def _check_zone_calibrated(s: dict, photo, from_mobile: bool, photo_path,
             "vis_defects_b64": vis_def, "vis_heatmap_b64": vis_heat,
             "extracted_b64": nn_b64(cv2.resize(res["crop"], (256, 256))),
             "zone_sensitivity": None, "subzone_sensitivity": None,
-            "anomaly": {"score": res["score"], "t_ok": res["t_ok"], "t_def": res["t_def"]},
+            "anomaly": {"score": res["score"], "t_ok": res["t_ok"], "t_def": res["t_def"],
+                        **({"presence": presence} if presence else {})},
         }
         if sub_results:
             result["defect"]["subzones"] = sub_results

@@ -598,6 +598,19 @@
                             suggests a retake. Changing samples,
                             zones or the reference makes the calibration out of date: recalibrate before
                             publishing.</p>
+                        <p><strong>Part in place.</strong> A missing part whose position differs from board to
+                            board (a wire clip over a relay, a cable tie) may not raise the score: at every spot some
+                            good boards show the bare surface too. For a zone with at least 2 defect samples of the
+                            type <em>Missing</em>, calibration builds a second check: it compares the zone as a whole
+                            with the good samples and with the <em>Missing</em> ones. The report shows it as the row
+                            <strong>Part in place</strong>. <em>works</em>: every sample lands on its own side; during
+                            inspection a zone that looks like the <em>Missing</em> samples is a DEFECT whatever its
+                            score, and those samples count as caught. <em>off</em>: some samples look like the other
+                            kind; they are listed under Review: usually the zone is cut out wrongly in them. Exclude
+                            or retake them and recalibrate. Shoot the <em>Missing</em> samples the same way as the
+                            good ones (distance, angle, phone): the check compares whole pictures, so a different way
+                            of shooting can be mistaken for the missing part. Other defect types do not use this
+                            check.</p>
                         <h4>Requirements for publishing</h4>
                         <ul>
                             <li>At least 15 good samples for every zone.</li>
@@ -1514,6 +1527,19 @@ key = apk_...
                             добавляется совет переснять.
                             Изменение образцов, зон или эталона делает калибровку устаревшей: перед публикацией
                             откалибруйте заново.</p>
+                        <p><strong>Деталь на месте.</strong> Отсутствие детали, положение которой меняется от платы
+                            к плате (скоба поверх реле, стяжка), может не поднять оценку: в любом месте зоны у части
+                            исправных плат тоже видна голая поверхность. Для зоны, у которой есть хотя бы 2 дефектных
+                            образца с типом <em>Missing</em>, калибровка строит вторую проверку: сравнивает зону целиком
+                            с хорошими образцами и с образцами <em>Missing</em>. В отчёте это строка
+                            <strong>Part in place</strong>. <em>works</em> — каждый образец оказался на своей стороне;
+                            при инспекции зона, похожая на образцы <em>Missing</em>, получает DEFECT при любой оценке,
+                            а эти образцы считаются пойманными. <em>off</em> — часть образцов похожа на чужую группу;
+                            они показаны в списке Review: обычно на них зона вырезана неверно. Исключите или
+                            переснимите их и откалибруйте заново. Снимайте образцы <em>Missing</em> так же, как
+                            хорошие (расстояние, ракурс, телефон): проверка сравнивает картинки целиком, и другой
+                            способ съёмки можно принять за отсутствие детали. Для других типов дефектов эта проверка
+                            не используется.</p>
                         <h4>Требования для публикации</h4>
                         <ul>
                             <li>Не меньше 15 хороших образцов на каждую зону.</li>

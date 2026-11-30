@@ -764,6 +764,20 @@
         return z.margin ?? cal.margin;
     }
 
+    // A sample marked Missing is caught by the part-in-place check when that check works
+    const byPresence = (z, d) => !!(z.presence && z.presence.active && z.presence.missing_ids.includes(d.sample_id));
+
+    function presenceRow(z) {
+        const p = z.presence;
+        if (!p) return '';
+        const text = p.active
+            ? `<span class="chip ok">works</span> tells ${p.n_good} good and ${p.n_missing} “Missing” samples apart; a board that looks like the “Missing” ones is a DEFECT whatever its score`
+            : `<span class="chip warn">off</span> ${p.wrong_side.length} sample(s) look like the other kind (listed under Review below): exclude or retake them, then recalibrate`;
+        return `<tr class="cal-sub"><td class="name">Part in place</td><td class="n">${p.n_good}</td><td class="n">${p.n_missing}</td>
+            <td colspan="6">${text}</td>
+            <td class="n ${p.active ? 'ok' : 'bad'}">${p.active ? p.n_missing : 0}/${p.n_missing}</td><td></td></tr>`;
+    }
+
     function outcomes(cal) {
         const band = 1.25;
         return cal.zones.map(z => {
@@ -773,11 +787,11 @@
                 const sOk = worstOf(sz.good_scores) * m;
                 const mine = z.defects.filter(d => d.subzone === j);
                 return { ...sz, t_ok: sOk, t_def: sOk * band, fa: sz.good_scores.filter(x => x > sOk).length,
-                    n: mine.length, caught: mine.filter(d => d.sub_scores[j] > sOk).length,
+                    n: mine.length, caught: mine.filter(d => d.sub_scores[j] > sOk || byPresence(z, d)).length,
                     dscores: mine.map(d => d.sub_scores[j]) };
             });
             return { ...z, m, t_ok: tOk, t_def: tDef, fa: z.good_scores.filter(x => x > tOk).length,
-                caught: z.defects.filter(d => d.score > tOk).length,
+                caught: z.defects.filter(d => d.score > tOk || byPresence(z, d)).length,
                 inBox: z.defects.filter(d => d.in_box).length, subs };
         });
     }
@@ -825,7 +839,7 @@
             <td class="n">${f2(sz.t_ok)}</td><td class="n">${f2(sz.t_def)}</td>
             <td class="n ${sz.fa ? 'warn' : 'ok'}">${sz.fa}/${sz.good_scores.length}</td>
             <td class="n ${!sz.n ? '' : sz.caught === sz.n ? 'ok' : (sz.critical ? 'bad' : 'warn')}">${sz.n ? `${sz.caught}/${sz.n}` : '—'}</td><td></td></tr>`).join('');
-        return row + subs;
+        return row + subs + presenceRow(z);
     }
 
     function reviewRows(zs) {
