@@ -80,14 +80,19 @@ def test_pass(stub, tmp_path):
     assert key == "apk_k"
 
 
-def test_trial_recipe_passes_with_a_mark(stub, tmp_path):
+def test_trial_recipe_is_not_a_pass(stub, tmp_path):
     _answer(stub)
     assert "recipe=Board-X v3" in _run("SN1", _ini(tmp_path, stub.url))[1]
-    _answer(stub, recipe_trial=True)
+    # what the server answers for a board that is all OK under a trial recipe
+    _answer(stub, verdict="fail", reason="trial", recipe_trial=True)
     code, lines = _run("SN1", _ini(tmp_path, stub.url))
-    assert code == 0
-    assert "recipe=Board-X v3 (trial)" in lines
-    assert lines[-1] == "EXIT WITH ERRORLEVEL==0"
+    assert code == 1
+    assert "VERDICT=FAIL" in lines and "recipe=Board-X v3 (trial)" in lines
+    assert any(l.startswith("reason=inspected with a trial recipe") for l in lines)
+    assert lines[-1] == "EXIT WITH ERRORLEVEL==1"
+    # an older server that still says "pass" for a trial: the script follows the server
+    _answer(stub, recipe_trial=True)
+    assert _run("SN1", _ini(tmp_path, stub.url))[0] == 0
 
 
 def test_defect(stub, tmp_path):

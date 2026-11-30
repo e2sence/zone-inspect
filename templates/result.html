@@ -121,8 +121,10 @@
     <main>
         <div class="top">
             <h1>{{ r.serial or 'No serial' }}</h1>
-            <span class="badge {{ v.verdict }}">
-                {%- if v.reason == 'ok' %}Pass
+            {# a trial recipe's OK is not a pass for the line system — say the same here #}
+            <span class="badge {{ 'fail' if r.recipe_trial else v.verdict }}">
+                {%- if v.reason == 'ok' and r.recipe_trial %}All zones OK — not a pass: trial recipe
+                {%- elif v.reason == 'ok' %}Pass
                 {%- elif v.reason == 'defect' %}Fail — defect
                 {%- elif v.reason == 'warn' %}Fail — undecided warning
                 {%- else %}Fail — inspection incomplete{% endif -%}

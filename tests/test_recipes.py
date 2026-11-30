@@ -454,9 +454,14 @@ class TestSamplesFromTheLine:
         again = c.post(f"/api/recipes/{tid}/line_samples", json={"items": items}).get_json()
         assert again["added"] == 0
         assert c.get(f"/api/recipes/{tid}/line_samples").get_json()["new"] == 0
-        # and the recipe calibrates with them
+        # and the recipe calibrates with them — each line photo only in its own zone's
+        # model, although both zones are in every frame
         st = _calibrate(c, tid)
         assert st["job"]["state"] == "done"
+        cal = app_module._versions_col.find_one({"recipe_id": tid, "status": "draft"})["calibration"]
+        summary = c.get(f"/api/recipes/{tid}/draft").get_json()["summary"]["zones"]
+        assert [z["n_good"] for z in cal["zones"]] == [z["good"] for z in summary]
+        assert cal["zones"][0]["n_good"] == before[0]["good"] + 2
 
     def test_new_mark_and_shared_clearing(self, mongo, nn, flask_app, authed_client, board):
         """"New" = inspected with the version that is live now. "Clear the list" hides what

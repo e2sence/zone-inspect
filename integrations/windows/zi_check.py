@@ -9,7 +9,8 @@ output as the operation log) and reports the outcome twice: as the process
 exit code and as the LAST line of the output:
 
     EXIT WITH ERRORLEVEL==0   the board was inspected, every zone is OK
-    EXIT WITH ERRORLEVEL==1   defect, undecided warning or unfinished inspection
+    EXIT WITH ERRORLEVEL==1   defect, undecided warning, unfinished inspection,
+                              or inspected with a trial recipe
     EXIT WITH ERRORLEVEL==2   no inspection found for this serial number
     EXIT WITH ERRORLEVEL==3   could not get an answer (network, key, settings)
 
@@ -39,6 +40,7 @@ REASON_TEXT = {
     "defect": "defect found",
     "warn": "warning not decided by the operator",
     "incomplete": "inspection not finished (unchecked zones)",
+    "trial": "inspected with a trial recipe (not enough samples): not accepted as a pass",
 }
 
 

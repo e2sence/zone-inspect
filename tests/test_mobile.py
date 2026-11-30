@@ -203,3 +203,27 @@ class TestBoardSavedOnce:
         saved = self._records(sid)
         assert len(saved) == 1 and saved[0]["group"] == "line1"
         assert saved[0]["operator"] == "Test Lead"
+
+    def test_zone_level_defect_with_ok_subzones_is_saved_as_defect(self, authed_client, session_with_zones):
+        """What the operator sees (zone = worst of itself and its subzones) is what is saved."""
+        import app as app_module
+        sid, zones = session_with_zones
+        s = app_module.sessions[sid]
+        s["serial"] = "SN-OWN-1"
+        s["checked"] = {
+            0: {"score": 0.9, "own_status": "defect",
+                "defect_info": {"status": "defect", "defect_pct": 4, "verdict": "Defect"},
+                "subzone_results": [{"label": "S1", "status": "ok", "defect_pct": 0, "ssim": 1.0}]},
+            1: {"score": 0.9, "defect_info": {"status": "ok", "defect_pct": 0, "verdict": "OK"}}}
+        r = authed_client.post(f"/api/session/{sid}/save_result", json={}).get_json()
+        assert r["overall"] == "defect"
+        rec = self._records(sid)[0]
+        assert rec["overall_status"] == "defect" and rec["zones"][0]["own_status"] == "defect"
+        # accepting the subzone is not enough; accepting the zone is
+        upd = authed_client.post(f"/api/session/{sid}/update_result",
+                                 json={"result_id": r["result_id"], "user_sub_decisions": {"0": {"0": "ok"}}})
+        if upd.status_code == 200:
+            assert upd.get_json()["overall"] == "defect"
+            ok = authed_client.post(f"/api/session/{sid}/update_result",
+                                    json={"result_id": r["result_id"], "user_decisions": {"0": "ok"}})
+            assert ok.get_json()["overall"] == "ok"

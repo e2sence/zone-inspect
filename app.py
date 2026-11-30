@@ -1364,6 +1364,7 @@ def _check_zone_calibrated(s: dict, photo, from_mobile: bool, photo_path,
         view_def, _, _ = _vis_calibrated(res["crop"], res["map"], res["t_ok"], res["t_def"],
                                          size=(vw, vh))
         s["checked"][best] = {
+            "own_status": res["status"],        # the zone itself, before subzones raise it
             "photo_quad": _zone_quad_in_photo(H, zones[best], ref_img.shape, photo.shape),
             "zone_extracted_b64": nn_b64(cv2.resize(res["crop"], (vw, vh))),
             "zone_defects_b64": view_def,
@@ -1675,6 +1676,7 @@ def _check_zone_impl(sid, photo_img=None, sens_override=None, expected_zone=None
         defect_info = _analyze_defects(best_crop, extracted, best_score,
                                        zone_feats=zone_feats, thr=thr)
 
+        own_status = defect_info["status"]      # the zone itself, before subzones raise it
         # Итоговый статус зоны = худший из (зона, подзоны)
         if subzone_results:
             worst = defect_info["status"]
@@ -1693,6 +1695,7 @@ def _check_zone_impl(sid, photo_img=None, sens_override=None, expected_zone=None
         from datetime import datetime as _dt, timezone as _tz, timedelta as _td
         _tz8 = _tz(_td(hours=8))
         s["checked"][best["idx"]] = {
+            "own_status": own_status,
             "photo_quad": (_zone_quad_in_photo(M_align, zones[best["idx"]], ref_img.shape, photo.shape)
                            if M_align is not None and best.get("method") == "global_homography" else None),
             # what was compared: the zone cut out of the photo, and the differences found
@@ -1873,6 +1876,8 @@ def _save_inspection_record(s, sid, user_decisions=None, user_sub_decisions=None
             zone_rec["anomaly"] = info["anomaly"]
         if di.get("verdict"):
             zone_rec["verdict"] = di["verdict"]
+        if info.get("own_status"):
+            zone_rec["own_status"] = info["own_status"]
         if info.get("photo_quad"):
             zone_rec["photo_quad"] = info["photo_quad"]
         for field, b64_key, suffix in (("image_extracted", "zone_extracted_b64", "extracted"),
@@ -1933,20 +1938,7 @@ def _save_inspection_record(s, sid, user_decisions=None, user_sub_decisions=None
             zone_rec["subzones"] = sz_recs
 
         record["zones"].append(zone_rec)
-        # Effective status: user zone-level override > worst-of-subzone-overrides > auto
-        status_rank = {"ok": 0, "warn": 1, "defect": 2}
-        if i in user_decisions:
-            effective = user_decisions[i]
-        elif zone_rec.get("subzones"):
-            worst = 0
-            for sz_r in zone_rec["subzones"]:
-                sz_eff = sz_r.get("user_decision") or sz_r.get(
-                    "status", "unchecked")
-                worst = max(worst, status_rank.get(sz_eff, 0))
-            effective = {0: "ok", 1: "warn", 2: "defect"}.get(
-                worst, di.get("status", "unchecked"))
-        else:
-            effective = di.get("status", "unchecked")
+        effective = _zone_effective_status(zone_rec)
         if effective == "defect":
             record["overall_status"] = "defect"
         elif effective == "warn" and record["overall_status"] == "ok":
@@ -2086,21 +2078,7 @@ def update_result(sid):
             elif "user_decision" in sz:
                 del sz["user_decision"]
         # Recompute zone effective status:
-        # 1) Explicit zone-level override takes precedence
-        # 2) Otherwise, worst of effective subzone statuses (if subzones exist)
-        # 3) Otherwise, calculated zone status
-        if i in user_decisions:
-            eff = user_decisions[i]
-        elif z.get("subzones"):
-            worst = 0
-            for sz in z["subzones"]:
-                sz_eff = sz.get("user_decision") or sz.get(
-                    "status", "unchecked")
-                worst = max(worst, status_rank.get(sz_eff, 0))
-            eff = {0: "ok", 1: "warn", 2: "defect"}.get(
-                worst, z.get("status", "unchecked"))
-        else:
-            eff = z.get("status", "unchecked")
+        eff = _zone_effective_status(z)
         if eff == "defect":
             overall = "defect"
         elif eff == "warn" and overall == "ok":
@@ -2262,18 +2240,36 @@ def api_v1_result_image(rid, fname):
 # operation (integrations/windows/zi_check.py); the script asks for the verdict
 # of the latest inspection of that board and turns it into an exit code.
 
+def _zone_own_status(z: dict):
+    """What the zone as a whole was calculated to be, before its subzones
+    could raise it. Stored since 2026-12; for older calibrated results it is
+    recomputed from the saved score and limits; None when unknown."""
+    if z.get("own_status"):
+        return z["own_status"]
+    a = z.get("anomaly") or {}
+    if all(isinstance(a.get(k), (int, float)) for k in ("score", "t_ok", "t_def")):
+        return "ok" if a["score"] <= a["t_ok"] else "warn" if a["score"] <= a["t_def"] else "defect"
+    return None
+
+
 def _zone_effective_status(z: dict) -> str:
-    """ok | warn | defect | unchecked — same precedence as when a result is
-    saved: operator's zone decision > worst subzone > calculated zone status."""
+    """ok | warn | defect | unchecked — the status a zone ends up with.
+    The operator's decision on the zone wins. Otherwise it is the worse of
+    the zone's own calculated status and its subzones (each with the
+    operator's decision, if any). A subzone decision clears that subzone only:
+    a deviation elsewhere in the zone still needs a decision on the zone.
+    (Until 2026-12 a zone with subzones took the subzones' status alone, so a
+    zone-level warning or defect outside them was saved as OK.)"""
     if z.get("user_decision"):
         return z["user_decision"]
     subs = z.get("subzones") or []
-    if subs:
-        rank = {"ok": 0, "warn": 1, "defect": 2}
-        worst = max(rank.get(sz.get("user_decision") or sz.get("status"), 0)
-                    for sz in subs)
-        return ("ok", "warn", "defect")[worst]
-    return z.get("status") or "unchecked"
+    if not subs:
+        return z.get("status") or "unchecked"
+    rank = {"ok": 0, "warn": 1, "defect": 2}
+    worst = max(rank.get(sz.get("user_decision") or sz.get("status"), 0) for sz in subs)
+    # own is None only for old reference-comparison results: there the subzones decide, as before
+    worst = max(worst, rank.get(_zone_own_status(z), 0))
+    return ("ok", "warn", "defect")[worst]
 
 
 def _verdict_from_record(doc: dict) -> dict:
@@ -2360,6 +2356,12 @@ def api_v1_verdict():
         return jsonify(out)
     rid = doc.get("result_id", "")
     out.update(_verdict_from_record(doc))
+    # A trial recipe went to the line with fewer samples than required, so
+    # nobody has shown that it catches defects: its OK is not a pass for the
+    # line system (owner's decision, 2026-12-01, after a trial version passed
+    # boards with planted defects). The inspection itself is still reported.
+    if doc.get("recipe_trial") and out["verdict"] == "pass":
+        out.update(verdict="fail", reason="trial")
     out.update({
         "serial": doc.get("serial", serial),
         "inspections": _results_col.count_documents(mongo_filter),

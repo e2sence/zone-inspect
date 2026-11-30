@@ -55,6 +55,37 @@ class TestVerdictFromRecord:
                   subzones=[{"status": "defect", "user_decision": "ok"}])
         assert self.verdict(_record([z]))["verdict"] == "pass"
 
+    def test_zone_level_deviation_outside_ok_subzones_is_not_a_pass(self):
+        """The zone as a whole is over its limit, every subzone is fine. It used to be
+        saved as OK (the subzones alone decided) and the board passed the line gate."""
+        cal = {"score": 2.8, "t_ok": 2.4, "t_def": 3.0}                  # warn for the zone itself
+        z = _zone("Z1", "warn", anomaly=cal, subzones=[{"status": "ok"}])
+        v = self.verdict(_record([z], "warn"))
+        assert (v["verdict"], v["reason"]) == ("fail", "warn")
+        assert v["problem_zones"] == [{"label": "Z1", "status": "warn"}]
+        # even when the stored overall status says ok (records saved before the fix)
+        assert self.verdict(_record([z], "ok"))["verdict"] == "fail"
+        hard = _zone("Z1", "defect", anomaly=dict(cal, score=3.4), subzones=[{"status": "ok"}])
+        assert self.verdict(_record([hard], "ok"))["reason"] == "defect"
+        # stored explicitly (new results), also without the score
+        z2 = _zone("Z1", "defect", own_status="defect", subzones=[{"status": "ok"}])
+        assert self.verdict(_record([z2], "ok"))["reason"] == "defect"
+
+    def test_subzone_decision_does_not_clear_the_zone_itself(self):
+        cal = {"score": 3.4, "t_ok": 2.4, "t_def": 3.0}
+        z = _zone("Z1", "defect", anomaly=cal,
+                  subzones=[{"status": "defect", "user_decision": "ok"}])
+        assert self.verdict(_record([z], "ok"))["verdict"] == "fail"
+        # a decision on the zone does
+        z["user_decision"] = "ok"
+        assert self.verdict(_record([z]))["verdict"] == "pass"
+
+    def test_zone_raised_only_by_a_subzone_is_cleared_by_that_subzone(self):
+        cal = {"score": 1.2, "t_ok": 2.4, "t_def": 3.0}                  # the zone itself is fine
+        z = _zone("Z1", "defect", anomaly=cal,
+                  subzones=[{"status": "defect", "user_decision": "ok"}, {"status": "ok"}])
+        assert self.verdict(_record([z]))["verdict"] == "pass"
+
     def test_unchecked_zone_is_incomplete(self):
         v = self.verdict(_record([_zone(), _zone("Z2", "unchecked")], checked=1))
         assert (v["verdict"], v["reason"]) == ("fail", "incomplete")
@@ -128,9 +159,15 @@ class TestVerdictApi:
         self._add("vt_trial", "VT-150", "2026-11-26T10:00:00.000000",
                   recipe_trial=True)
         data = self._get(client, "serial=VT-150")[1]
-        assert (data["verdict"], data["recipe_trial"]) == ("pass", True)
+        # all zones OK, but a trial recipe's OK is not a pass for the line system
+        assert (data["verdict"], data["reason"], data["recipe_trial"]) == ("fail", "trial", True)
+        assert data["problem_zones"] == [] and data["url"].endswith("/r/vt_trial")
+        self._add("vt_trial_bad", "VT-152", "2026-11-26T10:00:00.000000",
+                  [_zone("Z1", "defect")], "defect", recipe_trial=True)
+        assert self._get(client, "serial=VT-152")[1]["reason"] == "defect"     # a real reason wins
         self._add("vt_full", "VT-151", "2026-11-26T10:00:00.000000")
-        assert self._get(client, "serial=VT-151")[1]["recipe_trial"] is False
+        full = self._get(client, "serial=VT-151")[1]
+        assert (full["verdict"], full["recipe_trial"]) == ("pass", False)
 
     def test_latest_inspection_counts(self, client):
         self._add("vt_old", "VT-200", "2026-11-25T10:00:00.000000",

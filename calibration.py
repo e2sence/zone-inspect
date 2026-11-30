@@ -362,6 +362,12 @@ def calibrate(version: dict, samples: list, load_photo, progress=lambda msg, fra
             cov, share = geom.coverage(img.shape, H)
             if share < ZONE_COVERAGE_MIN:
                 continue
+            # A photo taken from a line inspection vouches only for the zone that
+            # was judged in it (recipes.derive_sample has already narrowed its
+            # visible_zones): another zone in the same frame was not looked at,
+            # and may even hold a defect.
+            if s.get("only_zones") and zi not in s.get("visible_zones", []):
+                continue
             if s["kind"] == "good":
                 goods.append((s, img, cov))
             elif any(d.get("zone") == zi for d in s.get("defects", [])):

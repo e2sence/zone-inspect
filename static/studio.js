@@ -935,7 +935,7 @@
             ${hard.length && short.length ? '<p class="st-hint" style="margin:6px 0">Not enough samples for a full publish? Fix the first list and this version can go to the line as a trial. Calibration needs 5 good photos of every zone; several photos of one good board are enough.</p>' : ''}
             ${c.trial_ok ? `<div class="st-ack"><p class="st-muted">Only samples are missing, so this version can go to the line as a <b>trial</b>.
                 Nobody has checked that it catches defects, and with few good samples it may reject good boards more often.
-                Operators and saved results will show it as a trial. Add samples and publish the next version when you can.</p>
+                Operators and saved results will show it as a trial, and the line system (MES) will not accept its OK as a pass. Add samples and publish the next version when you can.</p>
                 <input type="text" id="trial-reason" maxlength="500" placeholder="Reason (kept with the version), e.g. new product, no defect boards yet">
                 </div>` : ''}
             ${ack.length ? `<div class="st-ack"><p class="st-muted">Calibration does not catch every defect sample:</p>
