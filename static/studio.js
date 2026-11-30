@@ -777,9 +777,13 @@
         if (!draft) return;
         const c = draft.check || { blockers: [], warnings: [], ok: false };
         const ack = c.needs_ack || [];
+        // hard: block even a trial; short: missing samples only
+        const hard = c.hard || c.blockers, short = c.shortfalls || [];
         $('publish-check').innerHTML = `
             ${c.ok && !ack.length ? '<p class="chip ok" style="margin-bottom:8px">Ready to publish</p>' : ''}
-            ${c.blockers.length ? `<p class="st-muted">${c.trial_ok ? 'Missing for a full publish:' : 'Must be fixed before publishing:'}</p><ul class="st-list bad">${c.blockers.map(b => `<li>${esc(b)}</li>`).join('')}</ul>` : ''}
+            ${hard.length ? `<p class="st-muted">Must be fixed before publishing${short.length ? ', also for a trial' : ''}:</p><ul class="st-list bad">${hard.map(b => `<li>${esc(b)}</li>`).join('')}</ul>` : ''}
+            ${short.length ? `<p class="st-muted"${hard.length ? ' style="margin-top:6px"' : ''}>Missing samples for a full publish:</p><ul class="st-list bad">${short.map(b => `<li>${esc(b)}</li>`).join('')}</ul>` : ''}
+            ${hard.length && short.length ? '<p class="st-hint" style="margin:6px 0">Not enough samples for a full publish? Fix the first list and this version can go to the line as a trial. Calibration needs 5 good photos of every zone; several photos of one good board are enough.</p>' : ''}
             ${c.trial_ok ? `<div class="st-ack"><p class="st-muted">Only samples are missing, so this version can go to the line as a <b>trial</b>.
                 Nobody has checked that it catches defects, and with few good samples it may reject good boards more often.
                 Operators and saved results will show it as a trial. Add samples and publish the next version when you can.</p>
