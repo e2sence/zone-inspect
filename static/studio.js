@@ -17,7 +17,11 @@
     let draft = null;      // draft version (with summary/check)
     let samples = [];
     let lineCands = null;      // zone photos from saved inspections (null = not loaded)
+    let lineInfo = {};         // the whole answer: live version, counts
     let lineOpen = false;
+    let lineFilter = 'new';    // new | accepted | all
+    let lineZone = '';         // zone label, '' = all zones
+    let lineShowCleared = false;
     let step = 1;
     let zonesDirty = false;
     let pollTimer = null;
@@ -112,7 +116,7 @@
     // ─── Recipe ──────────────────────────────────────────────────────────
     async function openRecipe(id, startStep) {
         stopPoll();
-        lineCands = null; lineOpen = false;
+        lineCands = null; lineInfo = {}; lineOpen = false; lineFilter = 'new'; lineZone = ''; lineShowCleared = false;
         try {
             rec = await api(`/api/recipes/${id}`);
         } catch (e) { toast(e.message, 'error'); return; }
@@ -439,8 +443,8 @@
 
     // Good samples from the line: zone photos of saved inspections that ended up OK
     async function loadLine() {
-        try { lineCands = (await api(`/api/recipes/${rec.id}/line_samples`)).candidates; }
-        catch (e) { lineCands = []; }
+        try { lineInfo = await api(`/api/recipes/${rec.id}/line_samples`); lineCands = lineInfo.candidates; }
+        catch (e) { lineInfo = {}; lineCands = []; }
     }
 
     function renderLine(box) {
@@ -450,34 +454,67 @@
             loadLine().then(() => { if (rec && rec.id === id) renderLine(document.querySelector('[data-line]')); });
             return;
         }
-        const fresh = lineCands.filter(c => !c.added);
         if (!lineCands.length) { box.innerHTML = ''; return; }
-        const accepted = fresh.filter(c => c.accepted_by_operator).length;
+        const notAdded = lineCands.filter(c => !c.added);
+        const offered = notAdded.filter(c => !c.cleared);          // what "Clear the list" has not hidden
+        const clearedN = notAdded.length - offered.length;
+        const pool = lineShowCleared ? notAdded : offered;
+        const isNew = c => c.new, isAcc = c => c.accepted_by_operator;
+        const live = lineInfo.live_version;
+
+        const summary = offered.length
+            ? `${offered.length} zone photo(s) from saved inspections ended up OK and can become good samples:
+               ${offered.filter(isNew).length} new${live ? ` (inspected with the live v${live})` : ''},
+               ${offered.filter(isAcc).length} accepted by an operator.`
+            : notAdded.length ? 'nothing new to add.' : `all ${lineCands.length} OK zone photo(s) from saved inspections are already added.`;
         const head = `<div class="st-confirm" style="border-color:var(--accent);background:var(--accent-dim)">
-            <span><b>From the line:</b> ${fresh.length ? `${fresh.length} zone photo(s) from saved inspections ended up OK
-                (${accepted} accepted by an operator, ${fresh.length - accepted} calculated OK) and can become good samples.`
-                : `all ${lineCands.length} OK zone photo(s) from saved inspections are already added.`}</span>
-            ${fresh.length ? `<button class="btn btn-sm" data-line-toggle>${lineOpen ? 'Hide' : 'Review and add'}</button>` : ''}</div>`;
-        if (!lineOpen || !fresh.length) {
+            <span><b>From the line:</b> ${summary}</span>
+            ${notAdded.length ? `<button class="btn btn-sm" data-line-toggle>${lineOpen ? 'Hide' : (offered.length ? 'Review and add' : `Show cleared (${clearedN})`)}</button>` : ''}</div>`;
+        if (!lineOpen || !notAdded.length) {
             box.innerHTML = head;
         } else {
+            // Filters: which photos to look at
+            let filter = lineFilter;
+            if (filter === 'new' && !pool.some(isNew)) filter = pool.some(isAcc) ? 'accepted' : 'all';
+            const byFilter = filter === 'new' ? pool.filter(isNew) : filter === 'accepted' ? pool.filter(isAcc) : pool;
+            const zoneNames = [...new Set(pool.map(c => c.zone_label))];
+            if (lineZone && !zoneNames.includes(lineZone)) lineZone = '';
+            const shown = lineZone ? byFilter.filter(c => c.zone_label === lineZone) : byFilter;
+            const tab = (key, label, n) => `<button class="btn btn-sm${filter === key ? '' : ' btn-outline'}" data-line-filter="${key}"${n ? '' : ' disabled'}>${label} (${n})</button>`;
             box.innerHTML = head + `
-                <p class="st-hint" style="margin:8px 0">Untick anything that is not a good board: what you add here is learned as normal.
+                <p class="st-hint" style="margin:8px 0">Photos an operator accepted are where the recipe was wrong, so they teach it most;
+                    they are ticked. Photos it already judged OK add little and every sample makes checks slower — tick them only for variety.
                     Each photo counts only for the zone it was checked for. Recalibrate in step 6 afterwards.</p>
                 <div class="st-row" style="margin-bottom:8px">
-                    <button class="btn btn-sm btn-outline" data-line-all>Select all</button>
-                    <button class="btn btn-sm btn-outline" data-line-none>Select none</button>
-                    <button class="btn btn-sm" data-line-add></button></div>
-                <div class="st-thumbs">${fresh.map((c, i) => `
-                    <div class="st-thumb">
+                    ${tab('new', 'New', pool.filter(isNew).length)}
+                    ${tab('accepted', 'Accepted by operator', pool.filter(isAcc).length)}
+                    ${tab('all', 'All', pool.length)}
+                    <select data-line-zone aria-label="Zone" style="padding:3px 6px;background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:var(--radius)">
+                        <option value="">All zones</option>
+                        ${zoneNames.map(z => `<option value="${esc(z)}"${z === lineZone ? ' selected' : ''}>${esc(z)}</option>`).join('')}</select>
+                </div>
+                <div class="st-row st-between" style="margin-bottom:8px">
+                    <span class="st-row">
+                        <button class="btn btn-sm btn-outline" data-line-all>Select all</button>
+                        <button class="btn btn-sm btn-outline" data-line-none>Select none</button>
+                        <button class="btn btn-sm" data-line-add></button></span>
+                    <span class="st-row">
+                        ${clearedN ? `<label class="st-row" style="cursor:pointer"><input type="checkbox" data-line-cleared${lineShowCleared ? ' checked' : ''}> show cleared (${clearedN})</label>` : ''}
+                        ${clearedN && lineShowCleared ? '<button class="btn btn-sm btn-outline" data-line-restore title="Offer the cleared photos again">Restore cleared</button>' : ''}
+                        ${offered.length ? `<button class="btn btn-sm btn-outline" data-line-clear title="Stop offering these photos. Nothing is deleted; photos from later inspections will appear here again.">Clear the list (${offered.length})</button>` : ''}</span>
+                </div>
+                <div class="st-thumbs">${shown.map((c, i) => `
+                    <div class="st-thumb${c.cleared ? ' excluded' : ''}">
                         <img src="${esc(c.image)}" data-zoom="${esc(c.image)}" loading="lazy" alt="Inspection photo"
                             data-caption="${esc(c.zone_label)} · ${esc(c.serial || 'no serial')} · ${esc(fmtDate(c.timestamp))}">
                         <div class="meta"><div class="chips"><span class="chip ok">${esc(c.zone_label)}</span>
-                            ${c.accepted_by_operator ? `<span class="chip warn" title="Calculated ${esc(c.calculated)}; the operator decided it is OK">was ${esc(c.calculated)}</span>` : ''}</div>
+                            ${c.accepted_by_operator ? `<span class="chip warn" title="Calculated ${esc(c.calculated)}; the operator decided it is OK">was ${esc(c.calculated)}</span>` : ''}
+                            ${c.new ? '<span class="chip acc" title="Inspected with the version that is live now">new</span>' : ''}
+                            ${c.cleared ? '<span class="chip">cleared</span>' : ''}</div>
                             <span class="st-muted">${esc(c.serial || 'no serial')}</span>
-                            <span class="st-muted">${esc(fmtDate(c.timestamp))}${c.operator ? ' · ' + esc(c.operator) : ''}</span>
-                            <label class="st-row" style="cursor:pointer"><input type="checkbox" data-line-pick="${i}" checked> add</label></div>
-                    </div>`).join('')}</div>`;
+                            <span class="st-muted">${esc(fmtDate(c.timestamp))}${c.recipe_version ? ' · v' + c.recipe_version : ''}${c.operator ? ' · ' + esc(c.operator) : ''}</span>
+                            <label class="st-row" style="cursor:pointer"><input type="checkbox" data-line-pick="${i}"${c.accepted_by_operator ? ' checked' : ''}> add</label></div>
+                    </div>`).join('') || '<p class="st-muted">No photos match this filter.</p>'}</div>`;
             const picks = () => [...box.querySelectorAll('[data-line-pick]')];
             const addBtn = box.querySelector('[data-line-add]');
             const count = () => {
@@ -488,11 +525,34 @@
             picks().forEach(p => p.addEventListener('change', count));
             box.querySelector('[data-line-all]').addEventListener('click', () => { picks().forEach(p => { p.checked = true; }); count(); });
             box.querySelector('[data-line-none]').addEventListener('click', () => { picks().forEach(p => { p.checked = false; }); count(); });
-            addBtn.addEventListener('click', () => addLine(picks().filter(p => p.checked).map(p => fresh[+p.dataset.linePick]), addBtn));
+            addBtn.addEventListener('click', () => addLine(picks().filter(p => p.checked).map(p => shown[+p.dataset.linePick]), addBtn));
+            box.querySelectorAll('[data-line-filter]').forEach(b => b.addEventListener('click', () => { lineFilter = b.dataset.lineFilter; renderLine(box); }));
+            box.querySelector('[data-line-zone]').addEventListener('change', e => { lineZone = e.target.value; renderLine(box); });
+            const sc = box.querySelector('[data-line-cleared]');
+            if (sc) sc.addEventListener('change', () => { lineShowCleared = sc.checked; renderLine(box); });
+            const clr = box.querySelector('[data-line-clear]');
+            if (clr) clr.addEventListener('click', () => confirmClick(clr, `Confirm: stop offering ${offered.length} photo(s)`, () => clearLine(false)));
+            const rst = box.querySelector('[data-line-restore]');
+            if (rst) rst.addEventListener('click', () => clearLine(true));
             count();
         }
         const tg = box.querySelector('[data-line-toggle]');
-        if (tg) tg.addEventListener('click', () => { lineOpen = !lineOpen; renderLine(box); });
+        if (tg) tg.addEventListener('click', () => {
+            lineOpen = !lineOpen;
+            if (lineOpen && !offered.length) lineShowCleared = true;
+            renderLine(box);
+        });
+    }
+
+    // "Clear the list" is shared by everyone who edits the recipe; nothing is deleted
+    async function clearLine(restore) {
+        try {
+            lineInfo = await api(`/api/recipes/${rec.id}/line_samples/clear`, { method: 'POST', json: restore ? { restore: true } : {} });
+            lineCands = lineInfo.candidates;
+            if (restore) lineShowCleared = false; else lineOpen = false;
+            toast(restore ? 'Cleared photos are offered again' : 'List cleared — photos from later inspections will appear here', 'success');
+        } catch (e) { toast(e.message, 'error'); }
+        renderLine(document.querySelector('[data-line]'));
     }
 
     async function addLine(items, btn) {

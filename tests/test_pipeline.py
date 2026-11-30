@@ -103,7 +103,10 @@ class TestFallback:
             self, nn_app, authed_client, board, monkeypatch):
         calls = []
         orig = nn_app._locate_and_extract
-        monkeypatch.setattr(nn_app, "align_photo_to_ref", lambda *a, **k: None)
+        # the check aligns with estimate_homography (it keeps the homography to
+        # record where the zone is in the photo)
+        monkeypatch.setattr(nn_app, "estimate_homography",
+                            lambda *a, **k: (None, {"reason": "forced by the test"}))
         monkeypatch.setattr(nn_app, "_locate_and_extract",
                             lambda *a, **k: calls.append(1) or orig(*a, **k))
         sid = _session(authed_client, board)

@@ -1213,6 +1213,50 @@ def nn_b64(img):
     return base64.b64encode(buf.tobytes()).decode()
 
 
+def _zone_quad_in_photo(H, zone: dict, ref_shape, photo_shape):
+    """Where the zone is in the photo: its four corners as fractions of the
+    photo's width and height (they may lie a little outside 0..1). H maps
+    photo → reference. None when it cannot be computed."""
+    try:
+        rh, rw = ref_shape[:2]
+        ph, pw = photo_shape[:2]
+        x, y, w, h = zone["x"] * rw, zone["y"] * rh, zone["w"] * rw, zone["h"] * rh
+        corners = np.float32([[x, y], [x + w, y], [x + w, y + h], [x, y + h]]).reshape(-1, 1, 2)
+        quad = cv2.perspectiveTransform(corners, np.linalg.inv(np.asarray(H, np.float64))).reshape(-1, 2)
+        if not np.isfinite(quad).all():
+            return None
+        return [[round(float(px) / pw, 4), round(float(py) / ph, 4)] for px, py in quad]
+    except Exception:
+        return None
+
+
+_MARK_COLOURS = {"ok": (80, 200, 80), "warn": (40, 190, 230), "defect": (80, 80, 255)}   # BGR
+
+
+def _marked_photo(data: bytes, quad, status: str, label: str = "") -> bytes:
+    """The photo with the inspected zone outlined, so that it is clear what
+    was looked at in it. The stored photo itself stays clean."""
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if img is None or not quad or len(quad) != 4:
+        return data
+    h, w = img.shape[:2]
+    pts = np.int32([[round(px * w), round(py * h)] for px, py in quad]).reshape(-1, 1, 2)
+    t = max(2, round(max(h, w) / 400))
+    cv2.polylines(img, [pts], True, (0, 0, 0), t + 4, cv2.LINE_AA)            # dark halo
+    cv2.polylines(img, [pts], True, _MARK_COLOURS.get(status, (255, 255, 255)), t, cv2.LINE_AA)
+    if label:
+        scale = max(h, w) / 1300
+        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, scale, t)
+        x0 = int(min(max(pts[:, 0, 0].min(), 4), max(4, w - tw - 8)))
+        y0 = int(pts[:, 0, 1].min()) - 8
+        if y0 - th < 4:                              # no room above: put it inside the top edge
+            y0 = int(pts[:, 0, 1].min()) + th + 10
+        cv2.rectangle(img, (x0 - 4, y0 - th - 6), (x0 + tw + 4, y0 + 6), (0, 0, 0), -1)
+        cv2.putText(img, label, (x0, y0), cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), t, cv2.LINE_AA)
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    return buf.tobytes() if ok else data
+
+
 _ZONE_VIEW_MAX = 640      # px, long side of the zone pictures kept with a result
 
 
@@ -1320,6 +1364,7 @@ def _check_zone_calibrated(s: dict, photo, from_mobile: bool, photo_path,
         view_def, _, _ = _vis_calibrated(res["crop"], res["map"], res["t_ok"], res["t_def"],
                                          size=(vw, vh))
         s["checked"][best] = {
+            "photo_quad": _zone_quad_in_photo(H, zones[best], ref_img.shape, photo.shape),
             "zone_extracted_b64": nn_b64(cv2.resize(res["crop"], (vw, vh))),
             "zone_defects_b64": view_def,
             "score": result["best_score"], "photo_b64": photo_b64,
@@ -1434,10 +1479,13 @@ def _check_zone_impl(sid, photo_img=None, sens_override=None, expected_zone=None
 
     # STEP 1: Global alignment ONCE
     warped = None
+    M_align = None          # photo → reference, kept to show where the zone is in the photo
     if NN_AVAILABLE:
         if s.get("_ref_sift") is None:
             s["_ref_sift"] = reference_sift(ref_img)
-        warped = align_photo_to_ref(ref_img, photo, ref_sift=s["_ref_sift"])
+        M_align, _ = estimate_homography(ref_img, photo, ref_sift=s["_ref_sift"])
+        if M_align is not None:      # same as align_photo_to_ref
+            warped = cv2.warpPerspective(photo, M_align, (ref_img.shape[1], ref_img.shape[0]))
     else:
         warped = _try_global_align_full(ref_img, photo)
 
@@ -1645,6 +1693,8 @@ def _check_zone_impl(sid, photo_img=None, sens_override=None, expected_zone=None
         from datetime import datetime as _dt, timezone as _tz, timedelta as _td
         _tz8 = _tz(_td(hours=8))
         s["checked"][best["idx"]] = {
+            "photo_quad": (_zone_quad_in_photo(M_align, zones[best["idx"]], ref_img.shape, photo.shape)
+                           if M_align is not None and best.get("method") == "global_homography" else None),
             # what was compared: the zone cut out of the photo, and the differences found
             "zone_extracted_b64": nn_b64(cv2.resize(extracted, _view_size(extracted))),
             "zone_defects_b64": defect_info.get("vis_defects_b64"),
@@ -1823,6 +1873,8 @@ def _save_inspection_record(s, sid, user_decisions=None, user_sub_decisions=None
             zone_rec["anomaly"] = info["anomaly"]
         if di.get("verdict"):
             zone_rec["verdict"] = di["verdict"]
+        if info.get("photo_quad"):
+            zone_rec["photo_quad"] = info["photo_quad"]
         for field, b64_key, suffix in (("image_extracted", "zone_extracted_b64", "extracted"),
                                        ("image_defects", "zone_defects_b64", "defects")):
             if info.get(b64_key):
@@ -2372,7 +2424,8 @@ def result_page(rid):
             "decided": bool(z.get("user_decision")),
             "verdict": z.get("verdict", ""),
             "checked": bool(z.get("image")),
-            "photo": img(z.get("image")),
+            "photo": (img(z.get("image")) + ("?mark=1" if z.get("photo_quad") else "")
+                      if z.get("image") else ""),
             "reference": img(f"ref_{i}.jpg"),
             "extracted": img(z.get("image_extracted")),
             "defects": img(z.get("image_defects")),
@@ -2487,8 +2540,22 @@ def result_image(rid, fname):
     data = r2.download_bytes(f"results/{rid}/{fname}")
     if not data:
         return jsonify({"error": "not found"}), 404
+    if request.args.get("mark"):       # the whole photo with the inspected zone outlined
+        data = _mark_result_photo(rid, fname, data)
     resp = send_file(io.BytesIO(data), mimetype="image/jpeg")
     return resp
+
+
+def _mark_result_photo(rid: str, fname: str, data: bytes) -> bytes:
+    import re
+    m = re.match(r'^zone_(\d+)\.jpg$', fname)
+    doc = _results_col.find_one({"result_id": rid}, {"_id": 0, "zones": 1}) if m and MONGO_AVAILABLE else None
+    zones = (doc or {}).get("zones") or []
+    i = int(m.group(1)) if m else -1
+    if not 0 <= i < len(zones) or not zones[i].get("photo_quad"):
+        return data                    # saved before zone positions were kept
+    z = zones[i]
+    return _marked_photo(data, z["photo_quad"], _zone_effective_status(z), z.get("label", ""))
 
 
 # ─── Recipes (templates collection + recipe_versions + samples) ──────────────
@@ -3318,7 +3385,8 @@ def _line_candidates(tid: str, draft: dict) -> list[dict]:
                 "timestamp": r.get("timestamp", ""), "recipe_version": ver,
                 "calculated": calculated,
                 "accepted_by_operator": bool(z.get("user_decision")) or (sub_decided and calculated != "ok"),
-                "image": f"/api/recipes/{tid}/line_samples/image?result_id={r['result_id']}&zone={i}",
+                "image": (f"/api/recipes/{tid}/line_samples/image?result_id={r['result_id']}&zone={i}"
+                          + ("&mark=1" if z.get("photo_quad") else "")),
                 "image_file": z["image"],
                 "added": (r["result_id"], i) in taken,
             })
@@ -3327,21 +3395,67 @@ def _line_candidates(tid: str, draft: dict) -> list[dict]:
 
 @app.route("/api/recipes/<tid>/line_samples", methods=["GET"])
 def studio_line_candidates(tid):
-    """Zone photos from saved inspections that can become good samples."""
+    """Zone photos from saved inspections that can become good samples.
+    Each has `new` (inspected with the version that is live now) and `cleared`
+    (hidden by "Clear the list" — kept, only not offered by default)."""
     err = _studio_guard()
     if err:
         return err
-    if not _recipe_or_404(tid):
+    doc = _recipe_or_404(tid)
+    if not doc:
         return jsonify({"error": "Recipe not found"}), 404
     draft = _draft_of(tid)
     if not draft:
         return jsonify({"error": "No draft"}), 404
+    return jsonify(_line_state(tid, doc, draft))
+
+
+def _line_state(tid: str, doc: dict, draft: dict) -> dict:
+    cleared_until = doc.get("line_cleared_until") or ""
+    live = doc.get("active_version")
     cands = [c for c in _line_candidates(tid, draft) if c["draft_zone"] is not None]
     for c in cands:
         c.pop("box"), c.pop("image_file")
-    return jsonify({"candidates": cands,
-                    "new": sum(1 for c in cands if not c["added"]),
-                    "max_per_request": LINE_SAMPLES_MAX})
+        c["new"] = live is not None and c["recipe_version"] == live
+        c["cleared"] = bool(cleared_until) and c["timestamp"] <= cleared_until
+    offered = [c for c in cands if not c["added"] and not c["cleared"]]
+    return {"candidates": cands,
+            # "new" keeps its old meaning for older pages: how many can be added
+            "new": len(offered),
+            "offered": len(offered),
+            "cleared": sum(1 for c in cands if c["cleared"] and not c["added"]),
+            "live_version": live,
+            "cleared_until": cleared_until,
+            "max_per_request": LINE_SAMPLES_MAX}
+
+
+@app.route("/api/recipes/<tid>/line_samples/clear", methods=["POST"])
+def studio_clear_line_candidates(tid):
+    """"Clear the list": stop offering the line photos that are offered now.
+    Shared by everyone who edits the recipe. Nothing is deleted — saved
+    inspections and samples stay; {"restore": true} offers them again."""
+    err = _studio_guard()
+    if err:
+        return err
+    doc = _recipe_or_404(tid)
+    if not doc:
+        return jsonify({"error": "Recipe not found"}), 404
+    draft = _draft_of(tid)
+    if not draft:
+        return jsonify({"error": "No draft"}), 404
+    body = request.get_json(silent=True) or {}
+    if body.get("restore"):
+        until = ""
+    else:
+        stamps = [c["timestamp"] for c in _line_candidates(tid, draft)
+                  if c["draft_zone"] is not None and not c["added"]]
+        until = max(stamps + [doc.get("line_cleared_until") or ""])
+    _templates_col.update_one({"id": tid}, {"$set": {
+        "line_cleared_until": until,
+        "line_cleared_by": getattr(request, "auth_user", ""),
+        "line_cleared_at": recipes_mod.now_iso()}})
+    doc["line_cleared_until"] = until
+    return jsonify({"status": "ok", **_line_state(tid, doc, draft)})
 
 
 @app.route("/api/recipes/<tid>/line_samples/image")
@@ -3363,6 +3477,8 @@ def studio_line_candidate_image(tid):
     data = r2.download_bytes(f"results/{rid}/zone_{zone}.jpg")
     if not data:
         return jsonify({"error": "not found"}), 404
+    if request.args.get("mark"):
+        data = _mark_result_photo(rid, f"zone_{zone}.jpg", data)
     return send_file(io.BytesIO(data), mimetype="image/jpeg")
 
 

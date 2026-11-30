@@ -2370,7 +2370,8 @@
                 const card = document.createElement('div');
                 card.className = 'hd-zone-card';
                 const hasImg = z.image && r.result_id;
-                const imgSrc = hasImg ? `/api/results/${r.result_id}/image/${z.image}` : '';
+                // With ?mark=1 the server outlines the inspected zone on the photo (results that kept its position)
+                const imgSrc = hasImg ? `/api/results/${r.result_id}/image/${z.image}${z.photo_quad ? '?mark=1' : ''}` : '';
                 const refSrc = hasImg ? `/api/results/${r.result_id}/image/ref_${i}.jpg` : '';
                 const effStatus = _zoneEff(z);
                 const calcStatus = z.status || 'unchecked';

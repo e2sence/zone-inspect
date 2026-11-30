@@ -458,6 +458,60 @@ class TestSamplesFromTheLine:
         st = _calibrate(c, tid)
         assert st["job"]["state"] == "done"
 
+    def test_new_mark_and_shared_clearing(self, mongo, nn, flask_app, authed_client, board):
+        """"New" = inspected with the version that is live now. "Clear the list" hides what
+        is offered, for everyone, without deleting anything; later inspections show up again."""
+        import app as app_module
+        c = authed_client
+        tid, (r1, r2_, r3) = self._recipe_with_inspections(c, board)
+        url = f"/api/recipes/{tid}/line_samples"
+        st = c.get(url).get_json()
+        n = st["offered"]
+        assert n >= 2 and st["cleared"] == 0 and st["live_version"] == 1
+        assert all(x["new"] and not x["cleared"] for x in st["candidates"])   # all inspected with live v1
+
+        cleared = c.post(url + "/clear").get_json()
+        assert (cleared["offered"], cleared["cleared"], cleared["new"]) == (0, n, 0)
+        assert all(x["cleared"] for x in cleared["candidates"])
+        assert app_module._results_col.count_documents({"result_id": {"$in": [r1, r2_, r3]}}) == 3
+        # shared: another editor of the recipe sees the cleared list too
+        with flask_app.test_client() as other:
+            other.set_cookie("pcb_auth_key", "test-admin-key-0000")
+            assert other.get(url).get_json()["offered"] == 0
+
+        # an inspection made after the clearing is offered again, alone
+        late = dict(app_module._results_col.find_one({"result_id": r1}, {"_id": 0}),
+                    result_id="vt_late_1", serial="SN-LATE", timestamp="2099-01-01T00:00:00.000000")
+        app_module._results_col.insert_one(late)
+        from tests.conftest import FAKE_R2
+        for z in late["zones"]:
+            FAKE_R2[f"results/vt_late_1/{z['image']}"] = FAKE_R2[f"results/{r1}/{z['image']}"]
+        try:
+            st = c.get(url).get_json()
+            fresh = [x for x in st["candidates"] if not x["cleared"]]
+            assert st["offered"] == len(fresh) >= 1 and {x["result_id"] for x in fresh} == {"vt_late_1"}
+            assert st["cleared"] == n
+            # a cleared photo can still be added on purpose
+            pick = next(x for x in st["candidates"] if x["cleared"])
+            d = c.post(url, json={"items": [{"result_id": pick["result_id"], "zone": pick["zone"]}]}).get_json()
+            assert d["added"] == 1
+            # restore: everything not yet added is offered again
+            back = c.post(url + "/clear", json={"restore": True}).get_json()
+            assert back["cleared"] == 0 and back["offered"] == n - 1 + len(fresh)
+        finally:
+            app_module._results_col.delete_many({"result_id": "vt_late_1"})
+
+        # a new version goes live: the old photos are no longer "new"
+        _calibrate(c, tid)
+        assert c.post(f"/api/recipes/{tid}/publish",
+                      json={"trial": True, "trial_reason": "test recipe"}).status_code == 200
+        assert c.post(f"/api/recipes/{tid}/draft").status_code == 200
+        st = c.get(url).get_json()
+        assert st["live_version"] == 2 and not any(x["new"] for x in st["candidates"])
+        with flask_app.test_client() as op:
+            op.set_cookie("pcb_auth_key", "test-operator-key-2222")
+            assert op.post(url + "/clear").status_code == 403
+
     def test_result_page_shows_what_was_compared(self, mongo, nn, authed_client, board):
         """The page behind the link in the line system's log: zones on the board,
         and per zone the reference, the same area of this board and the differences."""
@@ -487,12 +541,36 @@ class TestSamplesFromTheLine:
         for name in ("zone_0_extracted.jpg", "zone_0_defects.jpg", "ref_0.jpg"):
             assert c.get(f"/api/results/{r3}/image/{name}").status_code == 200, name
 
+        # the whole photo can be had with the inspected zone outlined; the stored photo stays clean
+        assert len(za["photo_quad"]) == 4 and all(-0.2 < v < 1.2 for pt in za["photo_quad"] for v in pt)
+        plain = c.get(f"/api/results/{r3}/image/zone_0.jpg")
+        marked = c.get(f"/api/results/{r3}/image/zone_0.jpg?mark=1")
+        assert marked.status_code == 200 and marked.data != plain.data
+        assert plain.data == FAKE_R2[f"results/{r3}/zone_0.jpg"]
+        a_img = cv2.imdecode(np.frombuffer(plain.data, np.uint8), 1)
+        b_img = cv2.imdecode(np.frombuffer(marked.data, np.uint8), 1)
+        assert a_img.shape == b_img.shape
+        changed = (cv2.absdiff(a_img, b_img).max(axis=2) > 60).mean()
+        assert 0.002 < changed < 0.25              # an outline and a label, not a repaint
+        assert f"/api/results/{r3}/image/zone_0.jpg?mark=1" in html
+        # zone A is the left one of the two: its outline sits in the left part of the photo
+        xs = [pt[0] for pt in za["photo_quad"]]
+        assert max(xs) < 0.6
+        cand = c.get(f"/api/recipes/{tid}/line_samples").get_json()["candidates"]
+        assert all("mark=1" in x["image"] for x in cand)
+        assert c.get(cand[0]["image"]).status_code == 200
+
         # a result saved before cut-outs were kept still opens, with the whole photo
         app_module._results_col.update_one(
-            {"result_id": r1}, {"$unset": {"zones.0.image_extracted": "", "zones.0.image_defects": ""}})
+            {"result_id": r1}, {"$unset": {"zones.0.image_extracted": "", "zones.0.image_defects": "",
+                                           "zones.0.photo_quad": ""}})
         old = c.get(f"/r/{r1}").get_data(as_text=True)
         assert "saved before zone cut-outs were kept" in old
+        # no position kept: ?mark=1 gives the photo as it is
+        assert c.get(f"/api/results/{r1}/image/zone_0.jpg?mark=1").data == FAKE_R2[f"results/{r1}/zone_0.jpg"]
 
+        if os.environ.get("ZI_DUMP_PAGE"):
+            open(os.path.join(os.environ["ZI_DUMP_PAGE"], "marked.jpg"), "wb").write(marked.data)
         if os.environ.get("ZI_DUMP_PAGE"):       # self-contained copy for a look in a browser
             import base64, re
             def inline(m):
