@@ -771,10 +771,13 @@
         const p = z.presence;
         if (!p) return '';
         const text = p.active
-            ? `<span class="chip ok">works</span> tells ${p.n_good} good and ${p.n_missing} “Missing” samples apart; a board that looks like the “Missing” ones is a DEFECT whatever its score`
-            : `<span class="chip warn">off</span> ${p.wrong_side.length} sample(s) look like the other kind (listed under Review below): exclude or retake them, then recalibrate`;
+            ? `<span class="chip ok">works</span> a board that looks like the “Missing” samples is a DEFECT`
+            : `<span class="chip warn">off</span> ${p.wrong_side.length} sample(s) look like the other kind, see Review`;
+        const tip = p.active
+            ? `Tells the ${p.n_good} good and ${p.n_missing} “Missing” samples apart. During inspection a zone that looks like the “Missing” ones is a DEFECT whatever its score.`
+            : 'Exclude or retake the samples listed under Review, then recalibrate. If no part is missing in these defect samples, change their type from Missing to another one: this check is only for missing parts.';
         return `<tr class="cal-sub"><td class="name">Part in place</td><td class="n">${p.n_good}</td><td class="n">${p.n_missing}</td>
-            <td colspan="6">${text}</td>
+            <td colspan="6" title="${esc(tip)}">${text}</td>
             <td class="n ${p.active ? 'ok' : 'bad'}">${p.active ? p.n_missing : 0}/${p.n_missing}</td><td></td></tr>`;
     }
 
@@ -1097,7 +1100,7 @@
         const box = { x: Math.max(0, Math.min(a.x, p.x)), y: Math.max(0, Math.min(a.y, p.y)), w: Math.abs(p.x - a.x), h: Math.abs(p.y - a.y) };
         box.w = Math.min(box.w, 1 - box.x); box.h = Math.min(box.h, 1 - box.y);
         if (box.w < 0.005 || box.h < 0.005) { drawLabel(); return; }
-        lb.boxes.push({ box, type: 'missing' });
+        lb.boxes.push({ box, type: 'other' });     // Missing switches the part-in-place check on: a deliberate choice
         drawLabel(); renderLabelList();
     });
     function closeLabel() { $('label-overlay').classList.add('hidden'); lb.sample = null; lb.img = null; }

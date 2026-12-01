@@ -218,7 +218,9 @@ def test_presence_counts_as_caught_without_features():
     assert all(d["status"] == "ok" for d in on["zones"][0]["defects"])      # the score alone misses them
     off = C.apply_margin(calib(False))
     assert off["zones"][0]["caught"] == 0
-    assert any("part-in-place check is off" in m for m in off["missed_detail"])
+    # the samples that pass are the miss; the check being off is not a second one
+    assert off["missed_detail"] == ["Z1: 2 of 2 defect samples pass as OK",
+                                    "Z1 / S1 (critical): 2 of 2 defect samples pass as OK"]
 
 
 def test_presence_report_needs_every_sample_on_its_side():
@@ -288,7 +290,6 @@ def test_presence_check_off_when_samples_do_not_separate(presence):
     assert ("200", "defect") in [(w["sample_id"], w["kind"]) for w in p["wrong_side"]]
     sus = {x["sample_id"]: x for x in z["suspects"]}
     assert any("looks like the good samples" in r for r in sus["200"]["reasons"])
-    assert any("part-in-place check is off" in m for m in calib["missed_detail"])
     assert "pres_good" not in np.load(__import__("io").BytesIO(blobs[0])).files
     model = C.ZoneModel(ZONE, version["ref_size"], z, blobs[0])
     assert model.presence is None

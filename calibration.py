@@ -325,10 +325,6 @@ def apply_margin(calib: dict, margin: float | None = None, zone_margins: dict | 
             if sz["critical"] and sz["caught"] < sz["defects"]:
                 missed_detail.append(f"{z['label']} / {sz['label']} (critical): "
                                      f"{sz['defects'] - sz['caught']} of {sz['defects']} defect samples pass as OK")
-        p = z.get("presence")
-        if p and not p["active"]:
-            missed_detail.append(f"{z['label']}: the part-in-place check is off — {len(p['wrong_side'])} "
-                                 "sample(s) look like the other kind")
         if z["caught"] < len(z["defects"]):
             missed_detail.insert(0, f"{z['label']}: {len(z['defects']) - z['caught']} of "
                                     f"{len(z['defects'])} defect samples pass as OK")
@@ -487,7 +483,9 @@ def calibrate(version: dict, samples: list, load_photo, progress=lambda msg, fra
             for w in presence["wrong_side"]:
                 smp, row = by_id[w["sample_id"]]
                 reason = ("part-in-place check: looks like the samples with the part missing"
-                          if w["kind"] == "good" else "part-in-place check: looks like the good samples")
+                          if w["kind"] == "good" else
+                          "part-in-place check: looks like the good samples (if no part is missing here, "
+                          "change the defect type from Missing)")
                 hit = next((x for x in suspects if x["sample_id"] == w["sample_id"]), None)
                 if hit:
                     hit["reasons"].append(reason)
