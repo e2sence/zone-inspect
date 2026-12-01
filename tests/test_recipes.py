@@ -248,6 +248,7 @@ class TestRecipeLifecycle:
         assert d["summary"]["zones"][0]["good"] == 15
         assert d["summary"]["zones"][0]["defect"] == 2
         assert d["summary"]["zones"][0]["critical_subzones"][0]["defects"] == 2
+        assert authed_client.get(f"/api/recipes/{tid}/live").status_code == 404      # nothing on the line yet
         assert authed_client.post(f"/api/recipes/{tid}/publish").status_code == 200
 
         listed = {t["id"]: t for t in authed_client.get("/api/templates").get_json()["templates"]}
@@ -261,6 +262,19 @@ class TestRecipeLifecycle:
                                  json={}).get_json()["result_id"]
         import app as app_module
         assert app_module._results_col.find_one({"result_id": rid})["recipe_version"] == 1
+
+        # The recipe page without a draft shows what the line is using
+        live = authed_client.get(f"/api/recipes/{tid}/live").get_json()
+        assert live["version"] == 1 and not live["trial"] and live["has_reference"]
+        z = live["zones"][0]
+        assert z["label"] == ZONE["label"] and z["calibrated"] and z["n_good"] == 15
+        assert (z["caught"], z["n_defects"]) == (2, 2) and z["t_ok"] > 0 and z["presence"] is None
+        assert [s["critical"] for s in z["subzones"]] == [bool(s.get("critical")) for s in ZONE["subzones"]]
+        assert live["line"]["total"] == 1 and live["line"]["last"]
+        assert sum(live["line"][k] for k in ("ok", "warn", "defect")) == 1
+        ref = authed_client.get(f"/api/recipes/{tid}/live/ref.jpg")
+        assert ref.status_code == 200 and ref.mimetype == "image/jpeg"
+        assert authed_client.get("/api/recipes/nope/live").status_code == 404
 
     def test_new_version_rollback_and_reference_per_version(
             self, mongo, nn, authed_client, board):

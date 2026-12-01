@@ -138,7 +138,50 @@
             draft = null;
             $('draft-area').classList.add('hidden');
             $('no-draft').classList.remove('hidden');
+            renderLive(id);
         }
+    }
+
+    // No draft open: show what the line is using now
+    async function renderLive(id) {
+        const el = $('live-summary');
+        el.innerHTML = '';
+        if (!rec.active_version) return;
+        let lv;
+        try { lv = await api(`/api/recipes/${id}/live`); } catch (e) { return; }
+        if (!rec || rec.id !== id || rec.draft_version) return;        // another recipe was opened meanwhile
+        const [rw, rh] = lv.ref_size || [4, 3];
+        const boxes = lv.zones.map((z, i) => `<g><rect x="${z.x * rw}" y="${z.y * rh}" width="${z.w * rw}" height="${z.h * rh}"/>
+            <text x="${z.x * rw + rw * 0.01}" y="${z.y * rh + rw * 0.05}" font-size="${rw * 0.045}">${i + 1}</text></g>`).join('');
+        const rows = lv.zones.map((z, i) => {
+            const subs = z.subzones.map(s => `${esc(s.label)}${s.critical ? ' <span class="chip warn">crit</span>' : ''}`).join(', ');
+            const caught = !z.n_defects ? '<span class="st-muted">no samples</span>'
+                : `<b class="${z.caught === z.n_defects ? 'ok' : 'bad'}">${z.caught}/${z.n_defects}</b>`;
+            const pres = z.presence == null ? '' : z.presence ? '<span class="chip ok">part in place</span>' : '<span class="chip warn">part in place: off</span>';
+            return `<tr><td class="n">${i + 1}</td><td class="name">${esc(z.label)}</td>
+                <td>${subs || '<span class="st-muted">—</span>'}</td>
+                <td class="n">${z.calibrated ? z.n_good : '—'}</td><td class="n">${z.calibrated ? caught : '—'}</td>
+                <td class="n">${z.t_ok != null ? z.t_ok.toFixed(2) : '<span class="chip warn">not calibrated</span>'}</td><td>${pres}</td></tr>`;
+        }).join('');
+        const ln = lv.line;
+        const stats = !ln.total ? '<span class="st-muted">No boards inspected with this version yet.</span>'
+            : `<span>Boards inspected <b>${ln.total}</b></span><span>OK <b class="ok">${ln.ok}</b></span>
+               <span>Warning <b class="${ln.warn ? 'warn' : ''}">${ln.warn}</b></span><span>Defect <b class="${ln.defect ? 'bad' : ''}">${ln.defect}</b></span>
+               <span class="st-muted">last ${fmtDate(ln.last)}</span>`;
+        el.innerHTML = `
+            <div class="live-head"><h3 class="st-h3">On the line: v${lv.version}</h3>
+                ${lv.trial ? '<span class="chip warn" title="An OK from a trial version is not a pass for the line system">trial</span>' : ''}
+                <span class="st-muted">published ${fmtDate(lv.published_at)}${lv.published_by ? ' · ' + esc(lv.published_by) : ''}</span></div>
+            <div class="live-grid">
+                ${lv.has_reference ? `<div class="live-ref"><img src="/api/recipes/${esc(id)}/live/ref.jpg?v=${lv.version}" alt="Reference photo with the zones">
+                    <svg viewBox="0 0 ${rw} ${rh}" preserveAspectRatio="none" aria-hidden="true">${boxes}</svg></div>` : ''}
+                <div class="live-info">
+                    <div class="cal-summary">${stats}</div>
+                    <div class="st-table-wrap"><table class="data-table st-table"><thead><tr>
+                        <th class="n">#</th><th>Zone</th><th>Subzones</th><th class="n">Good</th><th class="n">Defects caught</th><th class="n">OK limit</th><th></th>
+                    </tr></thead><tbody>${rows}</tbody></table></div>
+                </div>
+            </div>`;
     }
 
     function fmtDate(s) { return s ? String(s).slice(0, 16).replace('T', ' ') : ''; }

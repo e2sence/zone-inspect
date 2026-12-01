@@ -2875,6 +2875,74 @@ def studio_get_recipe(tid):
     })
 
 
+def _live_version(tid: str):
+    return _versions_col.find_one({"recipe_id": tid, "status": recipes_mod.STATUS_ACTIVE}, {"_id": 0})
+
+
+@app.route("/api/recipes/<tid>/live", methods=["GET"])
+def studio_live_summary(tid):
+    """What is on the line now: zones, what calibration knows about each,
+    and how boards inspected with this version came out."""
+    err = _studio_guard()
+    if err:
+        return err
+    if not _recipe_or_404(tid):
+        return jsonify({"error": "Recipe not found"}), 404
+    ver = _live_version(tid)
+    if not ver:
+        return jsonify({"error": "Nothing is published"}), 404
+    cal = {z["zone"]: z for z in (ver.get("calibration") or {}).get("zones", [])}
+    zones = []
+    for i, z in enumerate(ver.get("zones", [])):
+        c = cal.get(i)
+        zones.append({
+            "label": z.get("label", f"Zone {i + 1}"),
+            "x": z["x"], "y": z["y"], "w": z["w"], "h": z["h"],
+            "subzones": [{"label": sz.get("label", f"S{j + 1}"), "critical": bool(sz.get("critical"))}
+                         for j, sz in enumerate(z.get("subzones") or [])],
+            "calibrated": bool(c),
+            "n_good": c["n_good"] if c else 0,
+            "n_defects": len(c["defects"]) if c else 0,
+            "caught": c.get("caught", 0) if c else 0,
+            "t_ok": c.get("t_ok") if c else None,
+            "presence": (c.get("presence") or {}).get("active") if c and c.get("presence") else None,
+        })
+    line = {"total": 0, "ok": 0, "warn": 0, "defect": 0, "last": None}
+    for row in _results_col.aggregate([
+            {"$match": {"template_id": tid, "recipe_version": ver["version"]}},
+            {"$group": {"_id": "$overall_status", "n": {"$sum": 1}, "last": {"$max": "$timestamp"}}}]):
+        if row["_id"] in ("ok", "warn", "defect"):
+            line[row["_id"]] = row["n"]
+        line["total"] += row["n"]
+        line["last"] = max(line["last"] or "", row.get("last") or "") or None
+    return jsonify({
+        "version": ver["version"], "published_at": ver.get("published_at"),
+        "published_by": ver.get("published_by"), "trial": bool(ver.get("published_trial")),
+        "has_reference": bool(ver.get("ref_image")), "ref_size": ver.get("ref_size"),
+        "zones": zones, "line": line,
+    })
+
+
+@app.route("/api/recipes/<tid>/live/ref.jpg")
+def studio_live_reference(tid):
+    err = _studio_guard()
+    if err:
+        return err
+    ver = _live_version(tid) if _recipe_or_404(tid) else None
+    data = (r2.download_bytes(recipes_mod.ref_key(tid, ver["ref_image"]))
+            if ver and ver.get("ref_image") else None)
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
+    if img is None:
+        return jsonify({"error": "not found"}), 404
+    scale = 1400 / max(img.shape[:2])
+    if scale < 1:
+        img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])[1]
+    resp = send_file(io.BytesIO(buf.tobytes()), mimetype="image/jpeg")
+    resp.headers["Cache-Control"] = "private, max-age=300"
+    return resp
+
+
 @app.route("/api/recipes/<tid>/draft", methods=["POST"])
 def studio_open_draft(tid):
     """Open a draft: copy of the active version (or of `from_version`)."""
