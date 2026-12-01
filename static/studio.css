@@ -164,3 +164,11 @@ a.st-link#back-to-list { border: none; padding-left: 0; }
 .live-info .warn { color: var(--warn); }
 .live-info .bad { color: var(--danger); }
 .live-info td.n, .live-info th.n { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+/* Samples steps: photos of one zone */
+.st-zf { flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+.st-zone-row[data-zf] { cursor: pointer; border-radius: 3px; padding: 1px 4px; margin: 0 -4px; }
+.st-zone-row[data-zf]:hover { background: var(--card2); }
+.st-zone-row.sel { background: var(--accent-dim); }
+.st-thumb.zone img { object-fit: contain; aspect-ratio: 1 / 1; }
+.st-thumb .chips .chip { white-space: normal; overflow-wrap: anywhere; }

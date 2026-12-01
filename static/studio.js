@@ -116,6 +116,7 @@
     // ─── Recipe ──────────────────────────────────────────────────────────
     async function openRecipe(id, startStep) {
         stopPoll();
+        sampleZone.good = sampleZone.defect = 'all';
         lineCands = null; lineInfo = {}; lineOpen = false; lineFilter = 'new'; lineZone = ''; lineShowCleared = false;
         try {
             rec = await api(`/api/recipes/${id}`);
@@ -412,18 +413,36 @@
     // 4 + 5 · Samples
     function zoneLabel(i) { return ((draft.zones || [])[i] || {}).label || `Zone ${i + 1}`; }
 
+    // Which photos stand behind a zone's count: the whole zone is in the frame and,
+    // for a defect sample, one of its boxes lies in that zone (same rule as the server).
+    const sampleZone = { good: 'all', defect: 'all' };     // 'all' | 'none' | zone index
+    function tiedTo(x, i) {
+        if (!x.aligned || x.stale || !(x.visible_zones || []).includes(i)) return false;
+        return x.kind === 'good' || (x.defects || []).some(d => d.zone === i);
+    }
+
     function renderSamplesStep(n, kind) {
         const el = document.querySelector(`.st-step[data-step="${n}"]`);
         if (!draft) { el.innerHTML = ''; return; }
         const s = draft.summary || { zones: [], devices: [], boards: [] };
         const good = kind === 'good';
         const list = samples.filter(x => x.kind === kind);
-        const rows = s.zones.map(z => {
+        const zoneIdx = (draft.zones || []).map((_, i) => i);
+        if (!['all', 'none'].includes(sampleZone[kind]) && !zoneIdx.includes(+sampleZone[kind])) sampleZone[kind] = 'all';
+        const zf = sampleZone[kind];
+        const zi = zf === 'all' || zf === 'none' ? null : +zf;
+        const loose = list.filter(x => !zoneIdx.some(i => tiedTo(x, i)));
+        const shown = zf === 'all' ? list : zf === 'none' ? loose : list.filter(x => tiedTo(x, zi));
+        const counted = a => a.filter(x => !x.excluded).length;
+        const zbtn = (key, label, n) => `<button class="btn btn-sm${String(zf) === String(key) ? '' : ' btn-outline'}" data-zf="${key}">${label} (${n})</button>`;
+        const zoneBar = !zoneIdx.length ? '' : `<div class="st-row st-zf" role="group" aria-label="Show the photos of one zone">
+            ${zbtn('all', 'All', list.length)}${zoneIdx.map(i => zbtn(i, esc(zoneLabel(i)), counted(list.filter(x => tiedTo(x, i))))).join('')}${loose.length ? zbtn('none', 'No zone', loose.length) : ''}</div>`;
+        const rows = s.zones.map((z, zrow) => {
             const have = good ? z.good : z.defect, need = good ? MIN_GOOD : MIN_DEFECT;
             const pct = Math.min(100, Math.round(100 * have / need));
             const crit = good ? '' : z.critical_subzones.map(c =>
                 `<span class="chip ${c.defects ? 'ok' : 'bad'}">${esc(c.label)} critical: ${c.defects}/1</span>`).join(' ');
-            return `<div class="st-zone-row"><span>${esc(z.label)}</span>
+            return `<div class="st-zone-row${zi === zrow ? ' sel' : ''}" data-zf="${zrow}" title="Show the photos of this zone"><span>${esc(z.label)}</span>
                 <span class="st-progress${have >= need ? '' : ' partial'}"><i style="width:${pct}%"></i></span>
                 <span class="chip ${have >= need ? 'ok' : 'warn'}">${have} / ${need}</span></div>${crit ? `<div class="st-row">${crit}</div>` : ''}`;
         }).join('') || '<p class="st-muted">Define zones in step 3 first.</p>';
@@ -468,9 +487,12 @@
             </div>
             ${stale}${unaligned}
             ${good ? '<div data-line></div>' : ''}
-            <div class="st-row st-between" style="margin:12px 0 6px"><span class="st-muted">${list.length} photo(s)</span>
+            <div class="st-row st-between" style="margin:12px 0 6px"><span class="st-muted">${zf === 'all' ? `${list.length} photo(s)`
+                    : zf === 'none' ? `${shown.length} photo(s) that count for no zone`
+                    : `${counted(shown)} photo(s) count for ${esc(zoneLabel(zi))}${shown.length > counted(shown) ? ` (+${shown.length - counted(shown)} excluded)` : ''}, shown as the zone is cut out of each`}</span>
                 <button class="btn btn-sm" data-next>${good ? 'Next: defect samples' : 'Next: publish'}</button></div>
-            <div class="st-thumbs">${list.map(sampleCard).join('') || '<p class="st-muted">No photos yet.</p>'}</div>
+            ${zoneBar}
+            <div class="st-thumbs">${shown.map(x => sampleCard(x, zi)).join('') || `<p class="st-muted">${list.length ? 'No photos here.' : 'No photos yet.'}</p>`}</div>
             <datalist id="phone-list">${PHONES.map(p => `<option value="${p}">`).join('')}</datalist>`;
 
         el.querySelector('[data-qr]').addEventListener('click', () => connectPhone(el));
@@ -479,6 +501,11 @@
         const re = el.querySelector('[data-realign]');
         if (re) re.addEventListener('click', realign);
         el.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => sampleAction(b)));
+        el.querySelectorAll('[data-zf]').forEach(b => b.addEventListener('click', () => {
+            const key = b.dataset.zf;
+            sampleZone[kind] = String(sampleZone[kind]) === key && b.classList.contains('st-zone-row') ? 'all' : key;
+            renderSamplesStep(n, kind);
+        }));
         const dev = el.querySelector('[data-device]');
         try { dev.value = localStorage.getItem('zi_studio_device') || ''; } catch (e) { /* ignore */ }
         if (good) renderLine(el.querySelector('[data-line]'));
@@ -631,8 +658,10 @@
         return hit ? hit[1] : 'quality';
     }
 
-    function sampleCard(x) {
+    // zi: show the photo as zone zi is cut out of it (what calibration compares)
+    function sampleCard(x, zi = null) {
         const q = x.quality || {};
+        const zoneUrl = zi === null ? null : `/api/samples/${esc(x.id)}/aligned?zone=${zi}`;
         const chips = [];
         if (x.stale) chips.push('<span class="chip warn">old reference</span>');
         else if (!x.aligned) chips.push('<span class="chip bad">not aligned</span>');
@@ -645,9 +674,9 @@
                 ? `<span class="chip acc">${located.map(d => esc(zoneLabel(d.zone)) + (d.subzone !== null && d.subzone !== undefined ? '/' + esc(((draft.zones[d.zone] || {}).subzones || [])[d.subzone]?.label || 'S' + (d.subzone + 1)) : '')).join(', ') || 'outside zones'}</span>`
                 : '<span class="chip bad">not labelled</span>');
         }
-        return `<div class="st-thumb${x.excluded ? ' excluded' : ''}">
-            <img src="/api/samples/${esc(x.id)}/image?size=thumb" data-zoom="/api/samples/${esc(x.id)}/image?size=view"
-                data-caption="${esc(x.kind)} · ${esc(x.device || '')}${x.board ? ' · board ' + esc(x.board) : ''}" alt="Sample photo" loading="lazy">
+        return `<div class="st-thumb${x.excluded ? ' excluded' : ''}${zoneUrl ? ' zone' : ''}">
+            <img src="${zoneUrl ? zoneUrl + '&size=thumb' : `/api/samples/${esc(x.id)}/image?size=thumb`}" data-zoom="${zoneUrl || `/api/samples/${esc(x.id)}/image?size=view`}"
+                data-caption="${zoneUrl ? esc(zoneLabel(zi)) + ' · ' : ''}${esc(x.kind)} · ${esc(x.device || '')}${x.board ? ' · board ' + esc(x.board) : ''}" alt="${zoneUrl ? 'Zone in the sample photo' : 'Sample photo'}" loading="lazy">
             <div class="meta"><div class="chips">${chips.join('')}</div>
                 <span class="st-muted">${x.source === 'line' ? 'from the line' : esc(x.device || 'phone not named')}${x.board ? ' · board ' + esc(x.board) : ''}</span></div>
             <div class="acts">
@@ -665,7 +694,7 @@
         const device = el.querySelector('[data-device]').value.trim();
         const board = el.querySelector('[data-board]').value.trim();
         try { localStorage.setItem('zi_studio_device', device); } catch (err) { /* ignore */ }
-        if (!device) toast('Tip: name the phone so the 2-phone rule can be checked', 'warn');
+        if (!device) toast('Tip: name the phone model', 'warn');
         const fd = new FormData();
         files.forEach(f => fd.append('photo', f, f.name));
         fd.append('kind', kind); fd.append('device', device); fd.append('board', board);
