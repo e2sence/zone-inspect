@@ -1269,6 +1269,7 @@
                     if (r.status === 404) { hasMore = false; break; }
                     const d = await r.json();
                     if (d.error) { hasMore = false; break; }
+                    if (d.resaved) onRetakeSaved(d.resaved);
 
                     d.checked_zones.forEach(i => checkedZones.add(i));
                     if (d.matched && d.defect) {
@@ -1439,6 +1440,7 @@
             const r = await fetch(`/api/session/${sessionId}/check`, { method: 'POST', body: fd });
             const d = await r.json();
             if (d.error) { toast(d.error, 'error'); return; }
+            if (d.resaved) onRetakeSaved(d.resaved);
 
             // Update checked zones
             d.checked_zones.forEach(i => checkedZones.add(i));
@@ -1544,6 +1546,17 @@
             if (d.progress.complete) {
                 await onAllZonesComplete();
             }
+        }
+
+        // A zone photographed again after the board was saved: the server has put
+        // the new photo into the saved result. A decision made on the old photo no
+        // longer applies.
+        function onRetakeSaved(rs) {
+            lastResultId = rs.result_id;
+            delete userDecisions[rs.zone];
+            delete userSubDecisions[rs.zone];
+            loadHistory();
+            toast(`Retake saved: the board is now ${String(rs.overall).toUpperCase()}`, rs.overall === 'ok' ? 'success' : 'warn');
         }
 
         /* ─── Completion logic: save result, decide next action ─── */

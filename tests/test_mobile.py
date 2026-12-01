@@ -227,3 +227,90 @@ class TestBoardSavedOnce:
             ok = authed_client.post(f"/api/session/{sid}/update_result",
                                     json={"result_id": r["result_id"], "user_decisions": {"0": "ok"}})
             assert ok.get_json()["overall"] == "ok"
+
+
+class TestRetakeAfterSave:
+    """A zone photographed again after its board was saved replaces that zone
+    in the saved result (board 7408000096, 2026-12-01: retaken with an OK
+    result, the protocol stayed WARN)."""
+
+    OK = {"score": 0.9, "own_status": "ok", "defect_info": {"status": "ok", "defect_pct": 0, "verdict": "OK"}}
+    WARN = {"score": 0.9, "own_status": "warn", "defect_info": {"status": "warn", "defect_pct": 2, "verdict": "Warning"}}
+
+    def _saved_with_warn(self, client, sid, serial="SN-RETAKE-1"):
+        import app as app_module
+        if not app_module.MONGO_AVAILABLE:
+            pytest.skip("needs MongoDB")
+        s = app_module.sessions[sid]
+        s["serial"] = serial
+        s["checked"] = {0: dict(self.WARN), 1: dict(self.OK)}
+        r = client.post(f"/api/session/{sid}/save_result", json={}).get_json()
+        assert r["overall"] == "warn" and s["checked"] == {}
+        return app_module, s, r["result_id"]
+
+    @staticmethod
+    def _rec(app_module, rid):
+        return app_module._results_col.find_one({"result_id": rid}, {"_id": 0})
+
+    def test_retake_replaces_the_zone_and_the_overall(self, authed_client, session_with_zones):
+        import base64
+        sid, zones = session_with_zones
+        app_module, s, rid = self._saved_with_warn(authed_client, sid)
+        token = authed_client.post(f"/api/session/{sid}/mobile_qr").get_json()["token"]
+        s["checked"] = {0: dict(self.OK, photo_b64=base64.b64encode(b"new-photo").decode(),
+                                 checked_at="2026-12-01T12:00:00.000000")}
+        out = app_module._resave_retaken_zone(s, 0)
+        assert out == {"result_id": rid, "overall": "ok", "zone": 0}
+        rec = self._rec(app_module, rid)
+        assert rec["overall_status"] == "ok" and rec["zones"][0]["status"] == "ok"
+        assert rec["zones"][0]["image"] == "zone_0.jpg" and rec["zones"][1]["status"] == "ok"
+        assert rec["zones_checked"] == len(zones) or rec["zones_checked"] == 2
+        log = rec["decision_log"][-1]
+        assert (log["retaken_zone"], log["previous_zone_status"], log["zone_status"]) == (zones[0]["label"], "warn", "ok")
+        assert (log["previous_overall"], log["overall"]) == ("warn", "ok")
+        # the retake lives in the saved result: moving on must not save the board a second time
+        assert s["checked"] == {}
+        assert authed_client.post(f"/api/mobile/{token}/skip").get_json()["saved"] is False
+        assert app_module._results_col.count_documents({"session_id": sid}) == 1
+        assert "_saved_board" not in s
+
+    def test_retake_that_is_still_bad_keeps_the_board_bad(self, authed_client, session_with_zones):
+        sid, _ = session_with_zones
+        app_module, s, rid = self._saved_with_warn(authed_client, sid)
+        s["checked"] = {0: {"score": 0.9, "own_status": "defect",
+                            "defect_info": {"status": "defect", "defect_pct": 5, "verdict": "Defect"}}}
+        assert app_module._resave_retaken_zone(s, 0)["overall"] == "defect"
+        assert self._rec(app_module, rid)["overall_status"] == "defect"
+
+    def test_an_ok_zone_is_not_replaced(self, authed_client, session_with_zones):
+        sid, _ = session_with_zones
+        app_module, s, rid = self._saved_with_warn(authed_client, sid)
+        s["checked"] = {1: dict(self.WARN)}
+        assert app_module._resave_retaken_zone(s, 1) is None
+        rec = self._rec(app_module, rid)
+        assert rec["zones"][1]["status"] == "ok" and "decision_log" not in rec
+
+    def test_the_next_board_never_touches_the_saved_one(self, authed_client, session_with_zones):
+        sid, _ = session_with_zones
+        app_module, s, rid = self._saved_with_warn(authed_client, sid)
+        # another serial in the session: not that board any more
+        s["serial"] = "SN-RETAKE-2"
+        s["checked"] = {0: dict(self.OK)}
+        assert app_module._resave_retaken_zone(s, 0) is None and "_saved_board" not in s
+        assert self._rec(app_module, rid)["overall_status"] == "warn" and 0 in s["checked"]
+        # "new board" on the desktop ends it too
+        app_module, s, rid2 = self._saved_with_warn(authed_client, sid, "SN-RETAKE-3")
+        authed_client.post(f"/api/session/{sid}/reset")
+        assert "_saved_board" not in s
+        s["serial"] = "SN-RETAKE-3"
+        s["checked"] = {0: dict(self.OK)}
+        assert app_module._resave_retaken_zone(s, 0) is None
+        assert self._rec(app_module, rid2)["overall_status"] == "warn"
+
+    def test_a_late_retake_is_a_new_board(self, authed_client, session_with_zones, monkeypatch):
+        sid, _ = session_with_zones
+        app_module, s, rid = self._saved_with_warn(authed_client, sid)
+        s["_saved_at"] -= app_module.RETAKE_WINDOW + 1
+        s["checked"] = {0: dict(self.OK)}
+        assert app_module._resave_retaken_zone(s, 0) is None
+        assert self._rec(app_module, rid)["overall_status"] == "warn"

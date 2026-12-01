@@ -813,6 +813,13 @@
                         <p>Abandon the current board without saving. Resets the session.</p>
                         <h4>Retry Failed Zones</h4>
                         <p>Clear only non-OK zones for re-photographing without resetting the entire board.</p>
+                        <p>A board is saved as soon as all its zones are checked. If a zone that is not OK is then
+                            photographed again, with <strong>Retry Failed</strong> or simply by shooting it once more,
+                            the new photo and its verdict replace that zone in the saved result, and the board's
+                            overall result is worked out again. This holds until the next board is started (a new
+                            serial, a new board on the desktop or on the phone) and for 10 minutes after saving. A zone
+                            that is already OK in the saved result is not replaced. The retake is recorded
+                            with the result.</p>
                     </div>
                 </div>
 
@@ -1758,6 +1765,12 @@ key = apk_...
                         <p>Отменить текущий объект без сохранения. Сессия сбрасывается.</p>
                         <h4>Перепроверить дефектные</h4>
                         <p>Очищает только не-ОК зоны для повторной съёмки без сброса всей инспекции.</p>
+                        <p>Плата сохраняется, как только проверены все её зоны. Если после этого зону с результатом
+                            не OK снять ещё раз — через <strong>Retry Failed</strong> или просто повторным снимком, —
+                            новый снимок и его вердикт заменяют эту зону в сохранённом результате, и общий итог платы
+                            пересчитывается. Это действует, пока не начата следующая плата (новый серийный номер, новая
+                            плата на компьютере или на телефоне), и не дольше 10 минут после сохранения. Зона, которая в
+                            сохранённом результате уже OK, не заменяется. Пересъёмка записывается вместе с результатом.</p>
                     </div>
                 </div>
 

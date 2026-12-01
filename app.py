@@ -1125,6 +1125,7 @@ def set_serial(sid):
     serial = best["data"] or "unrecognized"
     sessions[sid]["serial"] = serial
     sessions[sid]["serial_type"] = best["type"]
+    sessions[sid].pop("_saved_board", None)        # a serial starts a board
 
     return jsonify({
         "serial": serial,
@@ -1392,6 +1393,9 @@ def _check_zone_calibrated(s: dict, photo, from_mobile: bool, photo_path,
         }
         if sub_results:
             result["defect"]["subzones"] = sub_results
+        resaved = _resave_retaken_zone(s, best)
+        if resaved:
+            result["resaved"] = resaved
     total = len(zones)
     done = len(s["checked"])
     result["progress"] = {"done": done, "total": total, "complete": done >= total}
@@ -1719,10 +1723,12 @@ def _check_zone_impl(sid, photo_img=None, sens_override=None, expected_zone=None
             "subzone_results": subzone_results,
         }
 
+    resaved = _resave_retaken_zone(s, best["idx"]) if matched else None
     total = len(zones)
     done = len(s["checked"])
 
     result = {
+        **({"resaved": resaved} if resaved else {}),
         "matched": matched,
         "best_zone_index": best["idx"],
         "best_zone_label": zones[best["idx"]]["label"],
@@ -1796,6 +1802,7 @@ def reset_session(sid):
     sessions[sid]["checked"] = {}
     sessions[sid].pop("serial", None)
     sessions[sid].pop("serial_type", None)
+    sessions[sid].pop("_saved_board", None)
     # Increment board sequence so mobile detects new-board transition
     sessions[sid]["_board_seq"] = sessions[sid].get("_board_seq", 0) + 1
     return jsonify({"status": "ok"})
@@ -1822,6 +1829,163 @@ RESULTS_DIR.mkdir(exist_ok=True)
 
 
 # ─── Shared: save inspection record (MongoDB + R2 images) ─────────────────────
+
+def _zone_record(s, i, z, prefix, _uploads, user_decisions, user_sub_decisions):
+    """One zone of a saved result, built from the session's last check of it.
+    Its images are queued in _uploads as (path, bytes, content type)."""
+    info = s["checked"].get(i, {})
+    di = info.get("defect_info", {})
+    zone_rec = {
+        "label": z["label"],
+        "status": di.get("status", "unchecked"),
+        "score": info.get("score", 0),
+        "defect_pct": di.get("defect_pct", 0),
+        "checked_at": info.get("checked_at", ""),
+        "operator": info.get("operator", s.get("operator", "")),
+        "zone_sensitivity": info.get("zone_sensitivity"),
+        "subzone_sensitivity": info.get("subzone_sensitivity"),
+    }
+    if info.get("anomaly"):
+        zone_rec["anomaly"] = info["anomaly"]
+    if di.get("verdict"):
+        zone_rec["verdict"] = di["verdict"]
+    if info.get("own_status"):
+        zone_rec["own_status"] = info["own_status"]
+    if info.get("photo_quad"):
+        zone_rec["photo_quad"] = info["photo_quad"]
+    for field, b64_key, suffix in (("image_extracted", "zone_extracted_b64", "extracted"),
+                                   ("image_defects", "zone_defects_b64", "defects")):
+        if info.get(b64_key):
+            fname = f"zone_{i}_{suffix}.jpg"
+            _uploads.append((prefix + fname, base64.b64decode(info[b64_key]), "image/jpeg"))
+            zone_rec[field] = fname
+    # User decision override
+    if i in user_decisions:
+        zone_rec["user_decision"] = user_decisions[i]
+    # Queue zone photo for R2 upload
+    photo_b64 = info.get("photo_b64")
+    if photo_b64:
+        _uploads.append((prefix + f"zone_{i}.jpg",
+                         base64.b64decode(photo_b64), "image/jpeg"))
+        zone_rec["image"] = f"zone_{i}.jpg"
+
+    # Queue subzone images for R2 upload and store subzone metadata
+    sz_results = info.get("subzone_results", [])
+    if sz_results:
+        sz_recs = []
+        for szi, sr in enumerate(sz_results):
+            sz_rec = {
+                "label": sr.get("label", f"S{szi+1}"),
+                "status": sr.get("status", "unchecked"),
+                "defect_pct": sr.get("defect_pct", 0),
+                "ssim": sr.get("ssim", 0),
+            }
+            vis_b64 = sr.get("vis_defects_b64")
+            if vis_b64:
+                fname = f"zone_{i}_sub_{szi}_defects.jpg"
+                _uploads.append((prefix + fname,
+                                 base64.b64decode(vis_b64), "image/jpeg"))
+                sz_rec["image_defects"] = fname
+            heat_b64 = sr.get("vis_heatmap_b64")
+            if heat_b64:
+                fname = f"zone_{i}_sub_{szi}_heatmap.jpg"
+                _uploads.append((prefix + fname,
+                                 base64.b64decode(heat_b64), "image/jpeg"))
+                sz_rec["image_heatmap"] = fname
+            ext_b64 = sr.get("extracted_b64")
+            if ext_b64:
+                fname = f"zone_{i}_sub_{szi}_extracted.jpg"
+                _uploads.append((prefix + fname,
+                                 base64.b64decode(ext_b64), "image/jpeg"))
+                sz_rec["image_extracted"] = fname
+            ref_b64 = sr.get("reference_b64")
+            if ref_b64:
+                fname = f"zone_{i}_sub_{szi}_reference.jpg"
+                _uploads.append((prefix + fname,
+                                 base64.b64decode(ref_b64), "image/jpeg"))
+                sz_rec["image_reference"] = fname
+            # User sub-decision override
+            if i in user_sub_decisions and szi in user_sub_decisions[i]:
+                sz_rec["user_decision"] = user_sub_decisions[i][szi]
+            sz_recs.append(sz_rec)
+        zone_rec["subzones"] = sz_recs
+
+    return zone_rec
+
+
+RETAKE_WINDOW = 600.0      # seconds after saving in which a retake still belongs to that board
+
+
+def _r2_upload_all(_uploads):
+    """Fire the queued R2 uploads in parallel (non-blocking)."""
+    def _do_upload(path, data, ct):
+        try:
+            if ct is None:
+                with _r2_append_lock:
+                    r2.append_line(path, data.decode())
+            else:
+                r2.upload_bytes(path, data, ct)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("R2 upload failed: %s", path)
+    for u in _uploads:
+        _r2_pool.submit(_do_upload, *u)
+
+
+def _resave_retaken_zone(s, zi):
+    """A zone photographed again after its board was saved replaces that zone
+    in the saved result.
+
+    Saving empties the session's checks, so without this a retake ("Retry
+    failed", or simply shooting the zone again) stayed in the session and the
+    protocol kept the first photo and its WARN. Only a zone that is not OK in
+    the saved result is replaced, and only while the session is still on that
+    board: a new serial, a reset or the phone moving on end it.
+    Returns {"result_id", "overall"} or None."""
+    rid = s.get("_saved_board")
+    if not rid or not MONGO_AVAILABLE or zi not in s.get("checked", {}):
+        return None
+    if time.time() - s.get("_saved_at", 0) > RETAKE_WINDOW:
+        s.pop("_saved_board", None)
+        return None
+    doc = _results_col.find_one({"result_id": rid})
+    zones = (doc or {}).get("zones") or []
+    if (not doc or zi >= len(zones) or len(zones) != len(s["zones"])
+            or doc.get("serial", "") != s.get("serial", "")
+            or zones[zi].get("label") != s["zones"][zi]["label"]):
+        s.pop("_saved_board", None)         # not the same board any more
+        return None
+    before = _zone_effective_status(zones[zi])
+    if before == "ok":
+        return None
+    _uploads = []
+    zones[zi] = _zone_record(s, zi, s["zones"][zi], f"results/{rid}/", _uploads, {}, {})
+    overall = "ok"
+    for z in zones:
+        eff = _zone_effective_status(z)
+        if eff == "defect":
+            overall = "defect"
+        elif eff == "warn" and overall == "ok":
+            overall = "warn"
+    from datetime import datetime, timezone
+    _results_col.update_one({"result_id": rid}, {
+        "$set": {"zones": zones, "overall_status": overall,
+                 "zones_checked": sum(1 for z in zones if z.get("status") != "unchecked")},
+        "$push": {"decision_log": {
+            "at": datetime.now(timezone.utc).isoformat(),
+            "by": zones[zi].get("operator", ""),
+            "retaken_zone": zones[zi]["label"],
+            "previous_zone_status": before,
+            "zone_status": _zone_effective_status(zones[zi]),
+            "previous_overall": doc.get("overall_status"),
+            "overall": overall,
+        }},
+    })
+    _r2_upload_all(_uploads)
+    del s["checked"][zi]                    # it lives in the saved result now
+    s["_last_saved"] = {"overall": overall, "result_id": rid}
+    return {"result_id": rid, "overall": overall, "zone": zi}
+
 
 def _save_inspection_record(s, sid, user_decisions=None, user_sub_decisions=None):
     """Build record from session, save metadata to MongoDB, images to R2.
@@ -1864,83 +2028,7 @@ def _save_inspection_record(s, sid, user_decisions=None, user_sub_decisions=None
     # (path, data_bytes, content_type) — queued for parallel R2 upload
     _uploads = []
     for i, z in enumerate(s["zones"]):
-        info = s["checked"].get(i, {})
-        di = info.get("defect_info", {})
-        zone_rec = {
-            "label": z["label"],
-            "status": di.get("status", "unchecked"),
-            "score": info.get("score", 0),
-            "defect_pct": di.get("defect_pct", 0),
-            "checked_at": info.get("checked_at", ""),
-            "operator": info.get("operator", s.get("operator", "")),
-            "zone_sensitivity": info.get("zone_sensitivity"),
-            "subzone_sensitivity": info.get("subzone_sensitivity"),
-        }
-        if info.get("anomaly"):
-            zone_rec["anomaly"] = info["anomaly"]
-        if di.get("verdict"):
-            zone_rec["verdict"] = di["verdict"]
-        if info.get("own_status"):
-            zone_rec["own_status"] = info["own_status"]
-        if info.get("photo_quad"):
-            zone_rec["photo_quad"] = info["photo_quad"]
-        for field, b64_key, suffix in (("image_extracted", "zone_extracted_b64", "extracted"),
-                                       ("image_defects", "zone_defects_b64", "defects")):
-            if info.get(b64_key):
-                fname = f"zone_{i}_{suffix}.jpg"
-                _uploads.append((prefix + fname, base64.b64decode(info[b64_key]), "image/jpeg"))
-                zone_rec[field] = fname
-        # User decision override
-        if i in user_decisions:
-            zone_rec["user_decision"] = user_decisions[i]
-        # Queue zone photo for R2 upload
-        photo_b64 = info.get("photo_b64")
-        if photo_b64:
-            _uploads.append((prefix + f"zone_{i}.jpg",
-                             base64.b64decode(photo_b64), "image/jpeg"))
-            zone_rec["image"] = f"zone_{i}.jpg"
-
-        # Queue subzone images for R2 upload and store subzone metadata
-        sz_results = info.get("subzone_results", [])
-        if sz_results:
-            sz_recs = []
-            for szi, sr in enumerate(sz_results):
-                sz_rec = {
-                    "label": sr.get("label", f"S{szi+1}"),
-                    "status": sr.get("status", "unchecked"),
-                    "defect_pct": sr.get("defect_pct", 0),
-                    "ssim": sr.get("ssim", 0),
-                }
-                vis_b64 = sr.get("vis_defects_b64")
-                if vis_b64:
-                    fname = f"zone_{i}_sub_{szi}_defects.jpg"
-                    _uploads.append((prefix + fname,
-                                     base64.b64decode(vis_b64), "image/jpeg"))
-                    sz_rec["image_defects"] = fname
-                heat_b64 = sr.get("vis_heatmap_b64")
-                if heat_b64:
-                    fname = f"zone_{i}_sub_{szi}_heatmap.jpg"
-                    _uploads.append((prefix + fname,
-                                     base64.b64decode(heat_b64), "image/jpeg"))
-                    sz_rec["image_heatmap"] = fname
-                ext_b64 = sr.get("extracted_b64")
-                if ext_b64:
-                    fname = f"zone_{i}_sub_{szi}_extracted.jpg"
-                    _uploads.append((prefix + fname,
-                                     base64.b64decode(ext_b64), "image/jpeg"))
-                    sz_rec["image_extracted"] = fname
-                ref_b64 = sr.get("reference_b64")
-                if ref_b64:
-                    fname = f"zone_{i}_sub_{szi}_reference.jpg"
-                    _uploads.append((prefix + fname,
-                                     base64.b64decode(ref_b64), "image/jpeg"))
-                    sz_rec["image_reference"] = fname
-                # User sub-decision override
-                if i in user_sub_decisions and szi in user_sub_decisions[i]:
-                    sz_rec["user_decision"] = user_sub_decisions[i][szi]
-                sz_recs.append(sz_rec)
-            zone_rec["subzones"] = sz_recs
-
+        zone_rec = _zone_record(s, i, z, prefix, _uploads, user_decisions, user_sub_decisions)
         record["zones"].append(zone_rec)
         effective = _zone_effective_status(zone_rec)
         if effective == "defect":
@@ -1970,21 +2058,11 @@ def _save_inspection_record(s, sid, user_decisions=None, user_sub_decisions=None
     _uploads.append((f"logs/log_{day}.jsonl",
                      json.dumps(record, ensure_ascii=False).encode(), None))
 
-    # Fire all R2 uploads in parallel (non-blocking)
-    def _do_upload(path, data, ct):
-        try:
-            if ct is None:
-                with _r2_append_lock:
-                    r2.append_line(path, data.decode())
-            else:
-                r2.upload_bytes(path, data, ct)
-        except Exception:
-            import logging
-            logging.getLogger(__name__).exception("R2 upload failed: %s", path)
-    for u in _uploads:
-        _r2_pool.submit(_do_upload, *u)
+    _r2_upload_all(_uploads)
 
     s["_last_saved"] = {"overall": record["overall_status"], "result_id": rid}
+    s["_saved_board"] = rid         # a retake of a non-OK zone goes into this record
+    s["_saved_at"] = time.time()
     return record, rid
 
 
@@ -4170,6 +4248,7 @@ def mobile_serial(token):
         code_type = (request.form.get("code_type") or "barcode").strip()[:40]
         sessions[sid]["serial"] = code
         sessions[sid]["serial_type"] = code_type
+        sessions[sid].pop("_saved_board", None)
         return jsonify({"serial": code, "type": code_type})
 
     file = request.files.get("photo")
@@ -4189,6 +4268,7 @@ def mobile_serial(token):
     serial = best["data"] or "unrecognized"
     sessions[sid]["serial"] = serial
     sessions[sid]["serial_type"] = best["type"]
+    sessions[sid].pop("_saved_board", None)
 
     return jsonify({"serial": serial, "type": best["type"]})
 
@@ -4230,6 +4310,7 @@ def mobile_skip_board(token):
     s["checked"] = {}
     s.pop("serial", None)
     s.pop("serial_type", None)
+    s.pop("_saved_board", None)
 
     # Increment board sequence so mobile can detect skip reliably
     s["_board_seq"] = s.get("_board_seq", 0) + 1
