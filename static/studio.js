@@ -429,7 +429,7 @@
         }).join('') || '<p class="st-muted">Define zones in step 3 first.</p>';
         const devs = (good ? s.good_devices : s.defect_devices) || [];
         const devices = devs.length ? devs.map(d => `<span class="chip">${esc(d)}</span>`).join(' ')
-            + (good && devs.length < 2 ? ' <span class="chip warn">2 phones needed</span>' : '')
+            + (good && devs.length < 2 ? ' <span class="chip" title="Boards photographed with another phone may give false alarms: add good samples from every phone used on the line">one phone</span>' : '')
             : '<span class="chip warn">no phone named yet</span>';
         const small = s.zones.filter(z => z.smallest && z.smallest.px_in_photos !== null && z.smallest.px_in_photos < 48)
             .map(z => `${esc(z.label)}${z.smallest.name !== 'zone' ? ' / ' + esc(z.smallest.name) : ''} ≈ ${z.smallest.px_in_photos} px`);
@@ -439,7 +439,7 @@
             <button class="btn btn-sm" data-realign>Try to align again</button></div>` : '';
         const intro = good
             ? `Photograph known-good boards the way operators will: hand-held, normal light, from a consistent
-               position and angle, with at least 2 different phones and 3+ boards. Each photo is aligned to the
+               position and angle, with every phone used on the line and 3+ boards. Each photo is aligned to the
                reference automatically. Click a thumbnail to see the photo.`
             : `Photograph boards with known defects: real rejects or prepared ones (missing part, marker dot,
                tape strip, wrong part), from the same position and angle as the good samples. Then label each photo:

@@ -573,8 +573,8 @@
                         <p>Photograph boards the way operators will: hand-held, normal light. Connect a phone with the
                             QR code in step 4/5 (the phone uses the same camera settings as inspection), or upload from
                             a computer. Each photo is aligned to the reference; the card shows which zones are fully in
-                            the frame and any quality problem. Name the phone model: samples must come from different
-                            phones. Exclude a photo to keep it without counting it.</p>
+                            the frame and any quality problem. Name the phone model: take good samples with every
+                            phone used on the line. Exclude a photo to keep it without counting it.</p>
                         <p>For defect samples, open <strong>Label</strong> and draw a box around each defect on the
                             aligned photo; zone and subzone are detected from the box. Labels survive later zone
                             edits. Defect types: missing, wrong part, shifted, rotated, contamination, damage,
@@ -622,14 +622,13 @@
                         <ul>
                             <li>At least 15 good samples for every zone.</li>
                             <li>At least 2 defect samples for every zone, and 1 for every critical subzone.</li>
-                            <li>Samples from at least 2 different phones.</li>
                             <li>A reference that passed the quality check, and at least one zone.</li>
                             <li>An up-to-date calibration.</li>
                         </ul>
                         <p>If some defect samples pass as OK at the chosen limits, the lead can still publish: tick
                             that the misses are accepted and give a reason. The reason is kept with the version and shown
-                            in the version list. Fewer than 3 different good boards and samples shot from an unusual
-                            angle are warnings. A lead publishes on their own once nothing blocks; an admin may publish
+                            in the version list. Fewer than 3 different good boards, good samples from a single phone and
+                            samples shot from an unusual angle are warnings. A lead publishes on their own once nothing blocks; an admin may publish
                             with unmet requirements.</p>
                         <h4>Good samples from the line</h4>
                         <p>Every saved inspection keeps the photo of each zone. In step 4 the block
@@ -644,7 +643,7 @@
                             <li>Each photo counts only for the zone it was checked for, even when other zones are in
                                 the frame. If that zone is later moved or resized, the photo no longer counts.</li>
                             <li>The board's serial number becomes the sample's board. The phone is not known, so
-                                these samples do not count towards the two-phone rule.</li>
+                                these samples do not count as another phone.</li>
                             <li>Filters show what to look at: <span class="kw">New</span> — inspected with the version
                                 that is live now; <span class="kw">Accepted by operator</span>; <span class="kw">All</span>;
                                 and one zone at a time. Only the photos an operator accepted are ticked: they are where
@@ -1508,8 +1507,8 @@ key = apk_...
                         <p>Снимайте так же, как будут снимать операторы: с рук, при обычном свете. Подключите телефон
                             по QR-коду на шаге 4/5 (телефон использует те же настройки камеры, что и при инспекции) или
                             загрузите фото с компьютера. Каждое фото выравнивается по эталону; на карточке видно, какие
-                            зоны целиком в кадре, и проблемы качества. Указывайте модель телефона: образцы должны быть с
-                            разных телефонов. «Exclude» оставляет фото, но не учитывает его.</p>
+                            зоны целиком в кадре, и проблемы качества. Указывайте модель телефона: снимите хорошие образцы
+                            каждым телефоном, который работает на линии. «Exclude» оставляет фото, но не учитывает его.</p>
                         <p>Для дефектных образцов откройте <strong>Label</strong> и обведите каждый дефект рамкой на
                             выровненном фото; зона и подзона определяются по рамке. Разметка сохраняется при
                             последующей правке зон. Типы дефектов: missing (нет компонента), wrong part (чужой),
@@ -1557,14 +1556,13 @@ key = apk_...
                         <ul>
                             <li>Не меньше 15 хороших образцов на каждую зону.</li>
                             <li>Не меньше 2 дефектных образцов на каждую зону и 1 на каждую критичную подзону.</li>
-                            <li>Образцы минимум с 2 разных телефонов.</li>
                             <li>Эталон прошёл проверку качества, есть хотя бы одна зона.</li>
                             <li>Актуальная калибровка.</li>
                         </ul>
                         <p>Если при выбранных порогах часть дефектных образцов проходит как OK, ведущий всё равно может
                             опубликовать: отметить, что пропуски приняты, и указать причину. Причина сохраняется вместе с
-                            версией и видна в списке версий. Меньше 3 разных исправных плат и образцы, снятые с необычного
-                            ракурса, — предупреждения. Ведущий публикует сам, когда ничего не блокирует; админ может
+                            версией и видна в списке версий. Меньше 3 разных исправных плат, хорошие образцы с одного телефона и образцы,
+                            снятые с необычного ракурса, — предупреждения. Ведущий публикует сам, когда ничего не блокирует; админ может
                             опубликовать и с невыполненными требованиями.</p>
                         <h4>Хорошие образцы с линии</h4>
                         <p>Каждая сохранённая проверка хранит фото каждой зоны. На шаге 4 блок
@@ -1581,7 +1579,7 @@ key = apk_...
                                 кадре есть другие зоны. Если эту зону потом передвинуть или изменить её размер, фото
                                 перестаёт учитываться.</li>
                             <li>Серийный номер платы становится платой образца. Телефон неизвестен, поэтому такие
-                                образцы не идут в зачёт правила двух телефонов.</li>
+                                образцы не считаются за ещё один телефон.</li>
                             <li>Фильтры помогают выбрать, что смотреть: <span class="kw">New</span> — проверки на
                                 версии, которая сейчас на линии; <span class="kw">Accepted by operator</span>;
                                 <span class="kw">All</span>; и отдельная зона. Галочки стоят только на фото, принятых

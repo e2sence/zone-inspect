@@ -12,8 +12,8 @@ published to the line by a lead.
 
 - Recipe versions (draft / active / archived); old templates migrated with their history.
 - Good and defect samples captured from a phone; defect labelling.
-- Publish gates: at least 15 good samples per zone from 2 or more phones,
-  2 defect samples per zone, 1 per critical subzone. A recipe that misses a
+- Publish gates: at least 15 good samples per zone, 2 defect samples per zone,
+  1 per critical subzone (good samples from a single phone only warn). A recipe that misses a
   defect sample is not published unless the miss is explicitly accepted.
 - Trial publishing: when only samples are missing (a new product with no defect
   boards yet), a lead can put the recipe on the line with a reason. It is marked

@@ -60,7 +60,8 @@ class TestModel:
         assert not check["ok"]
         text = " ".join(check["blockers"])
         assert "good samples" in text and "defect samples" in text
-        assert "critical" in text and "phone" in text
+        assert "critical" in text and "phone" not in text
+        assert any("phone" in w for w in check["warnings"])       # one phone is a warning, not a blocker
 
     @staticmethod
     def _sample(kind, device, visible, defects=(), scale=1.0):
@@ -79,14 +80,16 @@ class TestModel:
                    self._sample("defect", "A", [], [(0, None)])]      # zone cut off
         assert R.sample_summary(v, samples)["zones"][0]["defect"] == 1
 
-    def test_two_phones_required_among_good_samples(self):
+    def test_one_phone_among_good_samples_only_warns(self):
         v = self._version()
         samples = ([self._sample("good", "iPhone 14", [0]) for _ in range(15)] +
                    [self._sample("defect", "iPhone 12", [0], [(0, None)]) for _ in range(2)])
         check = R.publish_check(v, R.sample_summary(v, samples))
-        assert any("Good samples from 1 phone" in b for b in check["blockers"])
+        assert check["ok"] and not check["blockers"] and not check["trial_ok"]      # a full version, not a trial
+        assert any("Good samples from 1 phone" in w for w in check["warnings"])
         samples[0]["device"] = "Xiaomi 14"
-        assert R.publish_check(v, R.sample_summary(v, samples))["ok"]
+        again = R.publish_check(v, R.sample_summary(v, samples))
+        assert again["ok"] and not any("phone" in w for w in again["warnings"])
 
     def test_missing_samples_allow_a_trial_but_hard_blockers_do_not(self):
         v = self._version()

@@ -30,7 +30,7 @@ MIRROR_FIELDS = ("name", "barcode_mask", "zones", "ref_image",
 MIN_GOOD_PER_ZONE = 15
 MIN_DEFECT_PER_ZONE = 2
 MIN_DEFECT_PER_CRITICAL_SUBZONE = 1
-MIN_DEVICES = 2               # among GOOD samples: phone-to-phone variation is normal
+MIN_DEVICES = 2               # among GOOD samples: recommended, not required (a line may have one phone)
 MIN_BOARDS = 3
 MIN_FEATURE_PX = 48           # zone/subzone short side in a sample photo
 
@@ -371,7 +371,8 @@ def publish_check(version: dict, summary: dict, calib_state: dict | None = None)
         warnings.append(f"{summary['stale']} sample(s) were aligned to an older reference; re-align them to count")
     good_devices = [d for d in summary.get("good_devices", []) if d != "unknown"]
     if len(good_devices) < MIN_DEVICES:
-        shortfalls.append(f"Good samples from {len(good_devices)} phone(s); at least {MIN_DEVICES} different phones required")
+        warnings.append(f"Good samples from {len(good_devices)} phone(s): boards photographed with another phone "
+                        "may give false alarms; add good samples from it before it is used on the line")
     for z in summary["zones"]:
         sm = z.get("smallest") or {}
         if sm.get("px_in_photos") is not None and sm["px_in_photos"] < MIN_FEATURE_PX:
