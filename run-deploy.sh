@@ -61,8 +61,11 @@ die() { echo -e "${RED}$*${NC}" >&2; exit 1; }
 
 # Runtime files that belong on the server: tracked by git, nothing else.
 list_deploy_files() {
-    # ':(glob)*.py' = top-level modules only (not tests/ or integrations/).
+    # ':(glob)*.py' = top-level modules only (not tests/). From integrations/
+    # only the station script: the result page renders the line-system output
+    # with it. (Its zi_check.ini holds a key and is not tracked, so never goes.)
     git -C "$LOCAL_DIR" ls-files -- ':(glob)*.py' static templates requirements-prod.txt \
+        integrations/windows/zi_check.py \
         | sort
 }
 

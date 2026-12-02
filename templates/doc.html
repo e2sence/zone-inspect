@@ -1080,6 +1080,17 @@ curl -s "$HOST/api/v1/results"
                             The serial must match exactly (letter case and surrounding spaces are ignored).
                             Optional filters: <code>template</code> (exact recipe name) and
                             <code>max_age_hours</code> (ignore older inspections).</p>
+                        <p>With an inspection found, the answer also has <code>details</code> (every zone of that
+                            inspection: <code>status</code>, <code>calculated</code>, <code>score</code>,
+                            <code>limit</code>, <code>load_pct</code>, <code>known_defect</code>,
+                            <code>decision</code>, <code>retakes</code>, subzones that are not OK; plus
+                            <code>closest_to_limit</code>, <code>decided_by_person</code>, <code>retaken</code>,
+                            <code>shooting_seconds</code>, <code>changes_after_saving</code>),
+                            <code>age_hours</code>, and <code>history</code>: up to 50 inspections of this serial the
+                            key may see, newest first, regardless of the filters, each with <code>verdict</code>,
+                            <code>reason</code>, <code>problem_zones</code>, <code>url</code> and
+                            <code>counted</code> (true for the inspection the verdict is about);
+                            <code>history_total</code> is their full number.</p>
                         <ul>
                             <li><code>"verdict": "pass"</code> — every zone of the recipe was checked and is OK
                                 (the operator's decisions are taken into account)</li>
@@ -1238,6 +1249,49 @@ zones=5/5 checked
 zone IC U5 = DEFECT
 result=https://your-host/r/a1b2c3d4_20261126_174102_9f3a
 EXIT WITH ERRORLEVEL==1</pre>
+                        <p>After <code>result=</code> the script adds what an engineer needs when reading the log
+                            later (script version 2; the lines above it are unchanged):</p>
+                        <pre>--- zones: score / OK limit (100% = at the limit) ---
+z01 XP20: OK 1.32/2.01 (66%), retaken 2x
+z02 C1: OK 2.20/2.00 (110%), known-defect check clear, calculated WARN, decided OK by a person
+z03 XS5: OK 1.42/2.46 (58%), known-defect check clear
+closest to its limit=C1 110%
+decided by a person=C1
+retaken=XP20 x2
+shooting time=85 s
+age=0.4 h
+changes after saving=3, last by lead at 2026-12-02T01:22:25 UTC
+--- history: 3 inspection(s) of this serial, newest first ---
+1. 2026-12-02T09:20:51 PASS Board-X v3 3/3 ivanov https://your-host/r/...c5ff  &lt;= this verdict
+2. 2026-12-02T09:18:36 FAIL (defect: XS5) Board-X v3 3/3 ivanov https://your-host/r/...5b97
+3. 2026-11-30T17:35:00 FAIL (trial) Board-X v2 (trial) 3/3 petrov https://your-host/r/...e521
+history totals=1 pass, 2 fail
+--- station ---
+answer time=240 ms
+script=zi_check 2, Python 3.7.9
+EXIT WITH ERRORLEVEL==0</pre>
+                        <ul>
+                            <li><b>zones</b> — every zone of the inspection the verdict is about: its result, the
+                                score against the OK limit (100% = exactly at the limit), what the known-defect check
+                                said, whether a person decided against the calculated result, and how many times the
+                                zone was photographed again. Subzones that are not OK follow their zone.</li>
+                            <li><b>closest to its limit</b> — the zone with the least headroom;
+                                <b>decided by a person</b> — zones where the result is an operator's decision, not
+                                the calculated one; <b>shooting time</b> — from the first zone photo to the last;
+                                <b>age</b> — hours since the inspection; <b>changes after saving</b> — retakes and
+                                decisions recorded after the board was saved.</li>
+                            <li><b>history</b> — every inspection ever saved for this serial number that the key may
+                                see, newest first, whatever the recipe or age, each with its verdict, the zones that
+                                failed and its link. <code>&lt;= this verdict</code> marks the one that counts.</li>
+                            <li><b>station</b> — how long the server took to answer, the script and Python versions.</li>
+                        </ul>
+                        <p>The page of a result (the <code>result=</code> link) shows this same text at the bottom,
+                            under <strong>Line system output for this serial</strong>: what the line system would log
+                            for that serial if it asked now. It is made by the station script itself, so the wording
+                            is the same; only the <code>station</code> lines are left out.</p>
+                        <p>A station with the older script keeps working and prints the short form; copy the new
+                            <code>zi_check.py</code> over the old one to get the long form (the settings file stays).
+                            Nothing in this part can change the verdict or the last line.</p>
                         <p>The <b>last line</b> is always <code>EXIT WITH ERRORLEVEL==N</code>, and the process
                             exit code is the same N:</p>
                         <table style="width:100%;border-collapse:collapse;margin:8px 0 12px;font-size:13px">
@@ -1278,7 +1332,9 @@ key = apk_...
 ;template = Board-X
 ;max_age_hours = 24
 ;timeout = 8
-;ca_file = cacert.pem</pre>
+;ca_file = cacert.pem
+;history = 10
+;details = yes</pre>
                         <ul>
                             <li><code>url</code>, <code>key</code> — server address and a read-only API key</li>
                             <li><code>template</code> — optional: accept only inspections made with this recipe
@@ -1287,6 +1343,9 @@ key = apk_...
                             <li><code>timeout</code> — optional: seconds to wait for the server, 8 by default</li>
                             <li><code>ca_file</code> — optional: file with root certificates, for computers whose
                                 own certificates are outdated</li>
+                            <li><code>history</code> — optional: how many inspections of the serial to list, 10 by
+                                default, 0 for none</li>
+                            <li><code>details</code> — optional: <code>no</code> leaves out the per-zone lines</li>
                         </ul>
                         <div class="note"><code>zi_check.ini</code> holds an access key. Keep it on the station
                             only; do not put it in shared folders.</div>
@@ -2055,6 +2114,17 @@ curl -s "$HOST/api/v1/results"
                             Серийный номер должен совпадать точно (регистр букв и пробелы по краям не важны).
                             Необязательные фильтры: <code>template</code> (точное имя рецепта) и
                             <code>max_age_hours</code> (не учитывать более старые проверки).</p>
+                        <p>Если проверка найдена, в ответе есть также <code>details</code> (каждая зона этой
+                            проверки: <code>status</code>, <code>calculated</code>, <code>score</code>,
+                            <code>limit</code>, <code>load_pct</code>, <code>known_defect</code>,
+                            <code>decision</code>, <code>retakes</code>, подзоны не OK; а также
+                            <code>closest_to_limit</code>, <code>decided_by_person</code>, <code>retaken</code>,
+                            <code>shooting_seconds</code>, <code>changes_after_saving</code>),
+                            <code>age_hours</code> и <code>history</code>: до 50 проверок этого серийного номера,
+                            которые видит ключ, от новых к старым, без учёта фильтров; у каждой
+                            <code>verdict</code>, <code>reason</code>, <code>problem_zones</code>, <code>url</code>
+                            и <code>counted</code> (true у проверки, по которой вынесен вердикт);
+                            <code>history_total</code> — их полное число.</p>
                         <ul>
                             <li><code>"verdict": "pass"</code> — все зоны рецепта проверены и годны
                                 (решения оператора учитываются)</li>
@@ -2215,6 +2285,49 @@ zones=5/5 checked
 zone IC U5 = DEFECT
 result=https://your-host/r/a1b2c3d4_20261126_174102_9f3a
 EXIT WITH ERRORLEVEL==1</pre>
+                        <p>После строки <code>result=</code> скрипт добавляет то, что нужно инженеру при разборе
+                            журнала (версия скрипта 2; строки выше не изменились):</p>
+                        <pre>--- zones: score / OK limit (100% = at the limit) ---
+z01 XP20: OK 1.32/2.01 (66%), retaken 2x
+z02 C1: OK 2.20/2.00 (110%), known-defect check clear, calculated WARN, decided OK by a person
+z03 XS5: OK 1.42/2.46 (58%), known-defect check clear
+closest to its limit=C1 110%
+decided by a person=C1
+retaken=XP20 x2
+shooting time=85 s
+age=0.4 h
+changes after saving=3, last by lead at 2026-12-02T01:22:25 UTC
+--- history: 3 inspection(s) of this serial, newest first ---
+1. 2026-12-02T09:20:51 PASS Board-X v3 3/3 ivanov https://your-host/r/...c5ff  &lt;= this verdict
+2. 2026-12-02T09:18:36 FAIL (defect: XS5) Board-X v3 3/3 ivanov https://your-host/r/...5b97
+3. 2026-11-30T17:35:00 FAIL (trial) Board-X v2 (trial) 3/3 petrov https://your-host/r/...e521
+history totals=1 pass, 2 fail
+--- station ---
+answer time=240 ms
+script=zi_check 2, Python 3.7.9
+EXIT WITH ERRORLEVEL==0</pre>
+                        <ul>
+                            <li><b>zones</b> — каждая зона проверки, по которой вынесен вердикт: результат, оценка
+                                против порога OK (100% — ровно на пороге), что сказала проверка известных дефектов,
+                                принял ли человек решение против расчётного результата и сколько раз зону
+                                переснимали. Подзоны с результатом не OK идут сразу под своей зоной.</li>
+                            <li><b>closest to its limit</b> — зона с наименьшим запасом;
+                                <b>decided by a person</b> — зоны, где результат поставлен оператором, а не расчётом;
+                                <b>shooting time</b> — от первого снимка зоны до последнего; <b>age</b> — сколько
+                                часов прошло с проверки; <b>changes after saving</b> — пересъёмки и решения,
+                                записанные после сохранения платы.</li>
+                            <li><b>history</b> — все проверки этого серийного номера, которые видит ключ, от новых к
+                                старым, независимо от рецепта и давности: вердикт, зоны с замечаниями и ссылка.
+                                Пометка <code>&lt;= this verdict</code> стоит у проверки, по которой вынесен вердикт.</li>
+                            <li><b>station</b> — за сколько ответил сервер, версии скрипта и Python.</li>
+                        </ul>
+                        <p>Страница результата (ссылка <code>result=</code>) показывает этот же текст внизу, в блоке
+                            <strong>Line system output for this serial</strong>: что АСУТП запишет по этому серийному
+                            номеру, если спросит сейчас. Текст формирует сам скрипт станции, поэтому формулировки
+                            совпадают; нет только строк <code>station</code>.</p>
+                        <p>Станция со старым скриптом продолжает работать и печатает короткую форму; чтобы получить
+                            длинную, скопируйте новый <code>zi_check.py</code> поверх старого (файл настроек остаётся).
+                            Эта часть вывода не может изменить вердикт и последнюю строку.</p>
                         <p><b>Последняя строка</b> всегда <code>EXIT WITH ERRORLEVEL==N</code>, и код возврата
                             процесса равен тому же N:</p>
                         <table style="width:100%;border-collapse:collapse;margin:8px 0 12px;font-size:13px">
@@ -2254,7 +2367,9 @@ key = apk_...
 ;template = Board-X
 ;max_age_hours = 24
 ;timeout = 8
-;ca_file = cacert.pem</pre>
+;ca_file = cacert.pem
+;history = 10
+;details = yes</pre>
                         <ul>
                             <li><code>url</code>, <code>key</code> — адрес сервера и API-ключ только для чтения</li>
                             <li><code>template</code> — необязательно: учитывать только проверки по этому рецепту
@@ -2264,6 +2379,9 @@ key = apk_...
                             <li><code>timeout</code> — необязательно: сколько секунд ждать сервер, по умолчанию 8</li>
                             <li><code>ca_file</code> — необязательно: файл с корневыми сертификатами для
                                 компьютеров, где собственные сертификаты устарели</li>
+                            <li><code>history</code> — необязательно: сколько проверок серийного номера перечислять,
+                                по умолчанию 10, 0 — не перечислять</li>
+                            <li><code>details</code> — необязательно: <code>no</code> убирает строки по зонам</li>
                         </ul>
                         <div class="note">В <code>zi_check.ini</code> лежит ключ доступа. Храните файл только на
                             станции, не кладите его в общие папки.</div>

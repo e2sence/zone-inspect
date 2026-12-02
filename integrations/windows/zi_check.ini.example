@@ -23,3 +23,11 @@ key = apk_REPLACE_ME
 ; Optional: file with trusted root certificates (PEM), for computers whose own
 ; certificates are outdated. A relative path is looked up next to this file.
 ;ca_file = cacert.pem
+
+; Optional: how many inspections of the serial number to list in the output
+; (newest first, each with its link). Default 10; 0 lists none.
+;history = 10
+
+; Optional: print every zone of the inspection (score against its limit, the
+; known-defect check, decisions made by a person, retakes). Default yes.
+;details = yes

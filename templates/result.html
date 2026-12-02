@@ -44,6 +44,12 @@
         .st-unchecked { color: var(--muted); }
 
         .note { color: var(--muted); font-size: 12px; }
+        .gate { margin-top: 24px; }
+        .gate h2 { font-size: 14px; margin: 0 0 6px; }
+        .gate textarea { width: 100%; box-sizing: border-box; margin-top: 8px; padding: 10px; resize: vertical;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5;
+            white-space: pre; overflow-x: auto; color: var(--text); background: var(--card, #11151c);
+            border: 1px solid var(--border); border-radius: 6px; }
 
         .summary { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 
@@ -256,6 +262,18 @@
             {% endif %}
         </section>
         {% endfor %}
+
+        {% if gate_text %}
+        <section class="gate">
+            <h2>Line system output for this serial</h2>
+            <p class="note">What the line system logs for serial <b>{{ r.serial or '—' }}</b> if it asks now: the
+                verdict of the latest inspection of this serial, the zones of that inspection and every
+                inspection saved for it (as seen with your access; a station adds its answer time and
+                script version, and its own recipe or age filter if one is set).</p>
+            <textarea readonly rows="{{ [gate_text.count('\n') + 2, 40] | min }}" spellcheck="false"
+                aria-label="Line system output for this serial" onclick="this.select()">{{ gate_text }}</textarea>
+        </section>
+        {% endif %}
 
         <p class="note"><a href="/">Open Zone Inspect</a> — the same result is in History.</p>
     </main>

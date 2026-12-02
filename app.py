@@ -2413,6 +2413,96 @@ def _verdict_from_record(doc: dict) -> dict:
             "zones_total": total, "zones_checked": checked}
 
 
+def _gate_verdict(doc: dict) -> dict:
+    """_verdict_from_record as the line system gets it: an OK from a trial
+    recipe is not a pass. A trial recipe went to the line with fewer samples
+    than required, so nobody has shown that it catches defects (owner's
+    decision, 2026-12-01, after a trial version passed boards with planted
+    defects). The inspection itself is still reported."""
+    out = _verdict_from_record(doc)
+    if doc.get("recipe_trial") and out["verdict"] == "pass":
+        out.update(verdict="fail", reason="trial")
+    return out
+
+
+VERDICT_HISTORY_MAX = 50       # inspections of one serial listed in a verdict answer
+
+
+def _gate_history_row(doc: dict, base: str) -> dict:
+    v = _gate_verdict(doc)
+    rid = doc.get("result_id", "")
+    return {"result_id": rid, "timestamp": doc.get("timestamp", ""),
+            "verdict": v["verdict"], "reason": v["reason"],
+            "problem_zones": [p["label"] for p in v["problem_zones"]],
+            "zones_total": v["zones_total"], "zones_checked": v["zones_checked"],
+            "template": doc.get("template_name", ""),
+            "recipe_version": doc.get("recipe_version"),
+            "recipe_trial": bool(doc.get("recipe_trial")),
+            "operator": doc.get("operator", ""),
+            "url": f"{base}/r/{rid}"}
+
+
+def _gate_details(doc: dict) -> dict:
+    """The engineering view of one saved result for the line system's log:
+    every zone with its score against its limit, what the known-defect check
+    said, what a person decided and what was photographed again."""
+    log = doc.get("decision_log") or []
+    retakes = {}
+    for e in log:
+        if e.get("retaken_zone"):
+            retakes[e["retaken_zone"]] = retakes.get(e["retaken_zone"], 0) + 1
+    zones, stamps, decided = [], [], []
+    for i, z in enumerate(doc.get("zones") or []):
+        a = z.get("anomaly") or {}
+        known = a.get("presence") or {}
+        calculated = z.get("status", "unchecked")
+        effective = _zone_effective_status(z)
+        subs = [{"label": sz.get("label", ""), "status": sz.get("status", ""),
+                 **({"decision": sz["user_decision"]} if sz.get("user_decision") else {})}
+                for sz in z.get("subzones") or []
+                if sz.get("status") not in (None, "ok") or sz.get("user_decision")]
+        row = {"index": i + 1, "label": z.get("label", ""), "status": effective,
+               "calculated": calculated}
+        if a.get("t_ok"):
+            row.update(score=round(a.get("score", 0), 3), limit=round(a["t_ok"], 3),
+                       defect_limit=round(a.get("t_def", 0), 3),
+                       # share of the OK limit used: 100% = at the limit
+                       load_pct=round(100.0 * a.get("score", 0) / a["t_ok"]))
+        if known:
+            # "missing"/"present" are how results saved before 2026-12-02 named it
+            hit = known.get("status") in ("defect", "missing")
+            row["known_defect"] = {"hit": hit, "score": known.get("score"),
+                                   **({"type": known.get("type") or "missing"} if hit else {})}
+        if z.get("user_decision"):
+            row["decision"] = z["user_decision"]
+            decided.append(row["label"])
+        elif any(s.get("decision") for s in subs):
+            decided.append(row["label"])
+        if subs:
+            row["subzones"] = subs
+        if retakes.get(row["label"]):
+            row["retakes"] = retakes[row["label"]]
+        if z.get("checked_at"):
+            stamps.append(z["checked_at"])
+        zones.append(row)
+    out = {"zones": zones, "decided_by_person": decided, "retaken": retakes,
+           "changes_after_saving": len(log)}
+    if log:
+        out["last_change"] = {"at": log[-1].get("at", ""), "by": log[-1].get("by", "")}
+    loaded = [z for z in zones if "load_pct" in z and z["calculated"] != "unchecked"]
+    if loaded:
+        worst = max(loaded, key=lambda z: z["load_pct"])
+        out["closest_to_limit"] = {"label": worst["label"], "load_pct": worst["load_pct"]}
+    if len(stamps) > 1:
+        from datetime import datetime
+        try:
+            ts = sorted(datetime.strptime(t[:19], "%Y-%m-%dT%H:%M:%S") for t in stamps)
+            out["shooting_seconds"] = int((ts[-1] - ts[0]).total_seconds())
+        except ValueError:
+            pass
+    return out
+
+
 def _public_base_url() -> str:
     configured = app.config.get("BASE_URL", "")
     if configured:
@@ -2422,33 +2512,19 @@ def _public_base_url() -> str:
     return f"{scheme}://{host}"
 
 
-@app.route("/api/v1/verdict")
-def api_v1_verdict():
-    """External API: verdict of the LATEST inspection of one serial number.
-    Query: serial (required, exact match, case-insensitive),
-           template (optional, exact recipe name),
-           max_age_hours (optional, ignore older inspections).
-    Always 200 when the question could be answered:
-      verdict = pass | fail | not_inspected."""
+def _gate_answer(serial: str, template: str = "", max_age: float | None = None) -> dict:
+    """What /api/v1/verdict answers for one serial, with the rights of whoever asks."""
     import re as _re
     from datetime import datetime, timezone, timedelta
-    if not MONGO_AVAILABLE:
-        return jsonify({"error": "MongoDB unavailable"}), 503
-    serial = request.args.get("serial", "").strip()
-    if not serial or len(serial) > 200:
-        return jsonify({"error": "serial is required"}), 400
 
     def _exact(value):
         return {"$regex": f"^{_re.escape(value)}$", "$options": "i"}
 
     conditions = [{"serial": _exact(serial)}]
-    template = request.args.get("template", "").strip()
+    everything = list(conditions)       # for the history: no recipe / age filter
     if template:
         conditions.append({"template_name": _exact(template)})
-    max_age = request.args.get("max_age_hours", type=float)
     if max_age is not None:
-        if max_age <= 0:
-            return jsonify({"error": "max_age_hours must be positive"}), 400
         # Result timestamps are stored as UTC+8 wall-clock strings.
         cutoff = datetime.now(timezone(timedelta(hours=8))) - timedelta(hours=max_age)
         conditions.append(
@@ -2456,26 +2532,36 @@ def api_v1_verdict():
     grp_f = _group_filter()
     if grp_f:
         conditions.append(grp_f)
+        everything.append(grp_f)
     mongo_filter = {"$and": conditions}
 
     out = {"serial": serial, "verdict": "not_inspected", "reason": "not_found",
            "inspections": 0}
     # "unrecognized" is what a result gets when no code was read off the board.
-    if serial.lower() == "unrecognized":
-        return jsonify(out)
+    if not serial or serial.lower() == "unrecognized":
+        return out
     doc = _results_col.find_one(mongo_filter, {"_id": 0},
                                 sort=[("timestamp", -1)])
     if not doc:
-        return jsonify(out)
+        return out
     rid = doc.get("result_id", "")
-    out.update(_verdict_from_record(doc))
-    # A trial recipe went to the line with fewer samples than required, so
-    # nobody has shown that it catches defects: its OK is not a pass for the
-    # line system (owner's decision, 2026-12-01, after a trial version passed
-    # boards with planted defects). The inspection itself is still reported.
-    if doc.get("recipe_trial") and out["verdict"] == "pass":
-        out.update(verdict="fail", reason="trial")
+    base = _public_base_url()
+    out.update(_gate_verdict(doc))
+    history = [_gate_history_row(d, base) for d in _results_col.find(
+        {"$and": everything}, {"_id": 0}).sort("timestamp", -1).limit(VERDICT_HISTORY_MAX)]
+    for h in history:
+        h["counted"] = h["result_id"] == rid
+    now8 = datetime.now(timezone(timedelta(hours=8))).replace(tzinfo=None)
+    try:
+        age_h = round((now8 - datetime.strptime(doc.get("timestamp", "")[:19],
+                                                "%Y-%m-%dT%H:%M:%S")).total_seconds() / 3600, 2)
+    except ValueError:
+        age_h = None
     out.update({
+        "age_hours": age_h,
+        "details": _gate_details(doc),
+        "history": history,
+        "history_total": _results_col.count_documents({"$and": everything}),
         "serial": doc.get("serial", serial),
         "inspections": _results_col.count_documents(mongo_filter),
         "result_id": rid,
@@ -2484,9 +2570,64 @@ def api_v1_verdict():
         "recipe_version": doc.get("recipe_version"),
         "recipe_trial": bool(doc.get("recipe_trial")),
         "operator": doc.get("operator", ""),
-        "url": f"{_public_base_url()}/r/{rid}",
+        "url": f"{base}/r/{rid}",
     })
-    return jsonify(out)
+    return out
+
+
+@app.route("/api/v1/verdict")
+def api_v1_verdict():
+    """External API: verdict of the LATEST inspection of one serial number.
+    Query: serial (required, exact match, case-insensitive),
+           template (optional, exact recipe name),
+           max_age_hours (optional, ignore older inspections).
+    Always 200 when the question could be answered:
+      verdict = pass | fail | not_inspected.
+    With an inspection found the answer also carries `details` (every zone of
+    that inspection: score against limit, known-defect check, decisions,
+    retakes) and `history`: every inspection of this serial the key may see,
+    newest first, whatever the recipe or age (`counted` marks the one the
+    verdict is about)."""
+    if not MONGO_AVAILABLE:
+        return jsonify({"error": "MongoDB unavailable"}), 503
+    serial = request.args.get("serial", "").strip()
+    if not serial or len(serial) > 200:
+        return jsonify({"error": "serial is required"}), 400
+    max_age = request.args.get("max_age_hours", type=float)
+    if max_age is not None and max_age <= 0:
+        return jsonify({"error": "max_age_hours must be positive"}), 400
+    return jsonify(_gate_answer(serial, request.args.get("template", "").strip(), max_age))
+
+
+_gate_script = None
+
+
+def _gate_output_text(serial: str):
+    """The text the line system would log for this serial right now, made by
+    the station script itself (integrations/windows/zi_check.py), so the page
+    can never show a different wording. None when the script is not installed
+    next to the app."""
+    global _gate_script
+    if _gate_script is None:
+        import importlib.util
+        path = BASE_DIR / "integrations" / "windows" / "zi_check.py"
+        try:
+            spec = importlib.util.spec_from_file_location("zi_check_station", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _gate_script = mod if hasattr(mod, "render") else False
+        except Exception:
+            app.logger.warning("Station script not available at %s", path)
+            _gate_script = False
+    if not _gate_script:
+        return None
+    try:
+        text, _code = _gate_script.render(serial, _gate_answer(serial), {
+            "details": True, "history": _gate_script.HISTORY_DEFAULT, "station": False})
+        return text
+    except Exception:
+        app.logger.exception("Could not render the line-system output")
+        return None
 
 
 @app.route("/r/<rid>")
@@ -2552,7 +2693,8 @@ def result_page(rid):
             "subzones": subs,
         })
     return render_template("result.html", r=doc, zones=zones, board=board,
-                           v=_verdict_from_record(doc))
+                           v=_verdict_from_record(doc),
+                           gate_text=_gate_output_text((doc.get("serial") or "").strip()))
 
 
 @app.route("/r/<rid>/board.jpg")
