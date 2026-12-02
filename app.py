@@ -220,6 +220,7 @@ def _cleanup_sessions():
                    if now - s.get("_last_active", s.get("_created", 0)) > SESSION_TTL]
         for sid in expired:
             sessions.pop(sid, None)
+            _save_locks.pop(sid, None)
             # Clean mobile photos for this session
             mobile_photos.pop(sid, None)
             # Mobile tokens are kept (they expire by TTL): the desktop can
@@ -2097,11 +2098,26 @@ def _save_inspection_record(s, sid, user_decisions=None, user_sub_decisions=None
     return record, rid
 
 
+_save_locks: dict[str, threading.Lock] = {}
+
+
+def _save_lock(sid):
+    """One save at a time per session. The page and the phone both save a
+    board (and a button can be pressed twice): two requests that arrive
+    together both saw the checked zones and wrote the same board twice."""
+    return _save_locks.setdefault(sid, threading.Lock())
+
+
 @app.route("/api/session/<sid>/save_result", methods=["POST"])
 def save_result(sid):
     """Save inspection result."""
     if sid not in sessions:
         return jsonify({"error": "Session not found"}), 404
+    with _save_lock(sid):
+        return _save_result_locked(sid)
+
+
+def _save_result_locked(sid):
     if not sessions[sid].get("checked"):
         # Nothing to save. When all zones are OK the phone saves the board and
         # moves on (mobile_skip_board) before this page asks to save it: saving
@@ -4521,12 +4537,12 @@ def mobile_skip_board(token):
     s = sessions[sid]
     # Save result if any zones were checked
     saved = False
-    if s.get("checked"):
-        _save_inspection_record(s, sid)
-        saved = True
-
-    # Clear checked zones + serial for next board
-    s["checked"] = {}
+    with _save_lock(sid):
+        if s.get("checked"):
+            _save_inspection_record(s, sid)
+            saved = True
+        # Clear checked zones + serial for next board
+        s["checked"] = {}
     s.pop("serial", None)
     s.pop("serial_type", None)
     s.pop("_saved_board", None)

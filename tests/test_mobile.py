@@ -248,6 +248,38 @@ class TestRetakeAfterSave:
         assert r["overall"] == "warn" and s["checked"] == {}
         return app_module, s, r["result_id"]
 
+    def test_two_saves_at_once_write_one_record(self, authed_client, session_with_zones, monkeypatch):
+        """Board 7408000027 (2026-12-02) was written twice, 11 ms apart: two
+        save requests arrived together and both saw the checked zones."""
+        import threading, time
+        import app as app_module
+        if not app_module.MONGO_AVAILABLE:
+            pytest.skip("needs MongoDB")
+        sid, zones = session_with_zones
+        s = app_module.sessions[sid]
+        s["serial"] = "SN-TWICE-1"
+        s["checked"] = {0: dict(self.OK), 1: dict(self.OK)}
+        token = authed_client.post(f"/api/session/{sid}/mobile_qr").get_json()["token"]
+        real = app_module._r2_upload_all
+        monkeypatch.setattr(app_module, "_r2_upload_all",
+                            lambda u: (time.sleep(0.3), real(u))[1])
+        out = []
+
+        def page():
+            with app_module.app.test_client() as c:
+                c.set_cookie("pcb_auth_key", "test-admin-key-0000")
+                out.append(c.post(f"/api/session/{sid}/save_result", json={}).get_json())
+
+        def phone():
+            with app_module.app.test_client() as c:
+                out.append(c.post(f"/api/mobile/{token}/skip").get_json())
+
+        ts = [threading.Thread(target=f) for f in (page, page, phone)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        assert len(out) == 3
+        assert app_module._results_col.count_documents({"serial": "SN-TWICE-1"}) == 1
+
     @staticmethod
     def _rec(app_module, rid):
         return app_module._results_col.find_one({"result_id": rid}, {"_id": 0})
