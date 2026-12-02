@@ -357,6 +357,39 @@
             font-size: 11px;
         }
 
+        /* The zone name is a list: tap it to jump to any zone */
+        .zone-nav-label {
+            position: relative;
+            padding: 6px 10px;
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            background: var(--surface);
+        }
+
+        .zone-nav-caret {
+            margin-left: 6px;
+            opacity: .7;
+        }
+
+        .zone-nav-label select {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            opacity: 0;
+            font-size: 16px;        /* iOS zooms the page on smaller selects */
+        }
+
+        .zone-nav-label .zone-warn {
+            color: var(--warn, #e3b341);
+            font-size: 11px;
+        }
+
+        .zone-nav-label .zone-defect {
+            color: var(--danger, #f85149);
+            font-size: 11px;
+        }
+
         .hidden {
             display: none !important
         }
@@ -434,7 +467,10 @@
         <div id="zone-mode" class="hidden">
             <div class="zone-nav" id="zone-nav">
                 <button class="zone-nav-btn" id="zone-prev" onclick="navZone(-1)">&larr;</button>
-                <div class="zone-nav-label" id="zone-nav-label">Zone 1</div>
+                <div class="zone-nav-label" id="zone-nav-label-wrap">
+                    <span id="zone-nav-label">Zone 1</span><span class="zone-nav-caret" aria-hidden="true">▾</span>
+                    <select id="zone-select" aria-label="Go to zone" onchange="goZone(+this.value)"></select>
+                </div>
                 <button class="zone-nav-btn" id="zone-next" onclick="navZone(1)">&rarr;</button>
             </div>
             <div class="capture-area" id="zone-capture-area">
@@ -891,9 +927,11 @@
         //  ZONE NAVIGATION
         // ═══════════════════════════════════════════════════════════
 
-        function navZone(delta) {
-            const newIdx = currentZoneIdx + delta;
-            if (newIdx < 0 || newIdx >= zonesInfo.length) return;
+        function navZone(delta) { goZone(currentZoneIdx + delta); }
+
+        // Arrows and the zone list: the operator's choice holds until the shot is taken
+        function goZone(newIdx) {
+            if (!(newIdx >= 0 && newIdx < zonesInfo.length)) return;
             currentZoneIdx = newIdx;
             zonePinned = true;
             anchorRefs = (zonesInfo[currentZoneIdx] || {}).anchors || [];
@@ -908,8 +946,19 @@
             if (!zonesInfo.length) return;
             const zi = zonesInfo[currentZoneIdx] || {};
             const label = document.getElementById('zone-nav-label');
-            const checkedMark = zi.checked ? ' <span class="zone-checked">✓</span>' : '';
-            label.innerHTML = `${zi.label || 'Zone ' + (currentZoneIdx + 1)}${checkedMark} <span style="opacity:1;font-size:12px">${currentZoneIdx + 1}/${zonesInfo.length}</span>`;
+            const mark = z => !z.checked ? '' : z.status === 'warn' ? '⚠' : z.status === 'defect' ? '✕' : '✓';
+            const cls = zi.status === 'warn' ? 'zone-warn' : zi.status === 'defect' ? 'zone-defect' : 'zone-checked';
+            const checkedMark = zi.checked ? ` <span class="${cls}">${mark(zi)}</span>` : '';
+            const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+            label.innerHTML = `${esc(zi.label || 'Zone ' + (currentZoneIdx + 1))}${checkedMark} <span style="opacity:1;font-size:12px">${currentZoneIdx + 1}/${zonesInfo.length}</span>`;
+            // the list behind the name: every zone with its state
+            const sel = document.getElementById('zone-select');
+            const opts = zonesInfo.map((z, i) => `${i + 1}. ${z.label || 'Zone ' + (i + 1)}${z.checked ? '  ' + mark(z) : ''}`);
+            if (sel.dataset.sig !== opts.join('|')) {
+                sel.dataset.sig = opts.join('|');
+                sel.innerHTML = opts.map((t, i) => `<option value="${i}">${esc(t)}</option>`).join('');
+            }
+            sel.value = String(currentZoneIdx);
             document.getElementById('zone-prev').disabled = currentZoneIdx <= 0;
             document.getElementById('zone-next').disabled = currentZoneIdx >= zonesInfo.length - 1;
         }

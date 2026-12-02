@@ -1823,7 +1823,8 @@ def session_retry_failed(sid):
         if di.get("status") != "ok":
             del checked[key]
             cleared.append(key)
-    return jsonify({"status": "ok", "cleared": len(cleared)})
+    n = len(cleared) or (_retry_saved_board(sessions[sid]) if not checked else 0)
+    return jsonify({"status": "ok", "cleared": n})
 
 
 RESULTS_DIR = BASE_DIR / "inspection_results"
@@ -1934,6 +1935,34 @@ def _r2_upload_all(_uploads):
         _r2_pool.submit(_do_upload, *u)
 
 
+def _saved_board_doc(s):
+    """The saved result the session is still on (see _resave_retaken_zone), or
+    None: nothing saved yet, a new board has begun, or the retake window is over."""
+    rid = s.get("_saved_board")
+    if not rid or not MONGO_AVAILABLE:
+        return None
+    if time.time() - s.get("_saved_at", 0) > RETAKE_WINDOW:
+        s.pop("_saved_board", None)
+        return None
+    doc = _results_col.find_one({"result_id": rid})
+    zones = (doc or {}).get("zones") or []
+    if (not doc or len(zones) != len(s["zones"]) or doc.get("serial", "") != s.get("serial", "")
+            or any(z.get("label") != sz["label"] for z, sz in zip(zones, s["zones"]))):
+        s.pop("_saved_board", None)         # not the same board any more
+        return None
+    return doc
+
+
+def _retry_saved_board(s) -> int:
+    """"Retry failed" after the board was saved: the zones that are not OK in
+    the saved result are shown to the phone as waiting for a new photo."""
+    doc = _saved_board_doc(s)
+    if not doc:
+        return 0
+    s["_retake"] = {i for i, z in enumerate(doc["zones"]) if _zone_effective_status(z) != "ok"}
+    return len(s["_retake"])
+
+
 def _resave_retaken_zone(s, zi):
     """A zone photographed again after its board was saved replaces that zone
     in the saved result.
@@ -1944,21 +1973,19 @@ def _resave_retaken_zone(s, zi):
     the saved result is replaced, and only while the session is still on that
     board: a new serial, a reset or the phone moving on end it.
     Returns {"result_id", "overall"} or None."""
-    rid = s.get("_saved_board")
-    if not rid or not MONGO_AVAILABLE or zi not in s.get("checked", {}):
+    if zi not in s.get("checked", {}):
         return None
-    if time.time() - s.get("_saved_at", 0) > RETAKE_WINDOW:
-        s.pop("_saved_board", None)
+    doc = _saved_board_doc(s)
+    if not doc:
         return None
-    doc = _results_col.find_one({"result_id": rid})
-    zones = (doc or {}).get("zones") or []
-    if (not doc or zi >= len(zones) or len(zones) != len(s["zones"])
-            or doc.get("serial", "") != s.get("serial", "")
-            or zones[zi].get("label") != s["zones"][zi]["label"]):
-        s.pop("_saved_board", None)         # not the same board any more
-        return None
+    rid = doc["result_id"]
+    zones = doc["zones"]
     before = _zone_effective_status(zones[zi])
     if before == "ok":
+        # Already OK in the saved result: that photo stays. The new one is not
+        # kept in the session either, or moving on would save this one zone as
+        # a second record of the same board.
+        del s["checked"][zi]
         return None
     _uploads = []
     zones[zi] = _zone_record(s, zi, s["zones"][zi], f"results/{rid}/", _uploads, {}, {})
@@ -1985,6 +2012,7 @@ def _resave_retaken_zone(s, zi):
     })
     _r2_upload_all(_uploads)
     del s["checked"][zi]                    # it lives in the saved result now
+    s.get("_retake", set()).discard(zi)
     s["_last_saved"] = {"overall": overall, "result_id": rid}
     return {"result_id": rid, "overall": overall, "zone": zi}
 
@@ -2065,6 +2093,7 @@ def _save_inspection_record(s, sid, user_decisions=None, user_sub_decisions=None
     s["_last_saved"] = {"overall": record["overall_status"], "result_id": rid}
     s["_saved_board"] = rid         # a retake of a non-OK zone goes into this record
     s["_saved_at"] = time.time()
+    s["_retake"] = set()
     return record, rid
 
 
@@ -4163,14 +4192,25 @@ def mobile_info(token):
     sess = sessions[sid]
     zones = sess.get("zones", [])
     checked = sess.get("checked", {})
+    # Saving empties the session's checks. While the session is still on the
+    # saved board, the phone is shown that board (from the saved result), not
+    # ten unchecked zones: so a retaken zone turns OK there, and the board is
+    # finished when nothing is left to retake.
+    saved = _saved_board_doc(sess) if not checked else None
+    retake = sess.get("_retake", set()) if saved else set()
     # Build per-zone info with anchors and status
     zones_info = []
     has_issues = False
     for i, z in enumerate(zones):
-        is_checked = i in checked or str(i) in checked
-        info = checked.get(i, checked.get(str(i), {}))
-        di = info.get("defect_info", {}) if isinstance(info, dict) else {}
-        status = di.get("status", "unchecked") if is_checked else "unchecked"
+        if saved:
+            is_checked = i not in retake
+            status = _zone_effective_status(saved["zones"][i]) if is_checked else "unchecked"
+            is_checked = is_checked and status != "unchecked"
+        else:
+            is_checked = i in checked or str(i) in checked
+            info = checked.get(i, checked.get(str(i), {}))
+            di = info.get("defect_info", {}) if isinstance(info, dict) else {}
+            status = di.get("status", "unchecked") if is_checked else "unchecked"
         if status in ("warn", "defect"):
             has_issues = True
         zones_info.append({
@@ -4180,7 +4220,8 @@ def mobile_info(token):
             "status": status,
         })
     # Determine inspection state
-    all_checked = len(checked) >= len(zones) and len(zones) > 0
+    n_checked = sum(1 for z in zones_info if z["checked"]) if saved else len(checked)
+    all_checked = n_checked >= len(zones) and len(zones) > 0
     auto_accept = sess.get("_auto_accept", True)
     if not all_checked:
         inspection_state = "scanning"
@@ -4194,8 +4235,9 @@ def mobile_info(token):
         "session_id": sid,
         "serial": sess.get("serial", ""),
         "zones_total": len(zones),
-        "zones_checked": len(checked),
+        "zones_checked": n_checked,
         "zones": zones_info,
+        "saved_result": saved["result_id"] if saved else None,
         "inspection_state": inspection_state,
         "board_seq": sess.get("_board_seq", 0),
     })
@@ -4323,7 +4365,8 @@ def mobile_retry_failed(token):
         if di.get("status") != "ok":
             del checked[key]
             cleared.append(key)
-    return jsonify({"status": "ok", "cleared": len(cleared)})
+    n = len(cleared) or (_retry_saved_board(sess) if not checked else 0)
+    return jsonify({"status": "ok", "cleared": n})
 
 
 @app.route("/api/mobile/<token>/skip", methods=["POST"])

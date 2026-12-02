@@ -2203,6 +2203,7 @@
                     <span class="hr-spacer"></span>
                     <span class="hr-actions">
                         <button class="hr-btn-print" title="Print passport" onclick="event.stopPropagation();printPassport(this)">Print</button>
+                        <button class="hr-btn-print" title="Copy the link to this result" onclick="event.stopPropagation();copyResultLink(this)">Link</button>
                         <span class="hr-expand">&#9654;</span>
                     </span>
                 </div>
@@ -2451,6 +2452,19 @@
             document.getElementById('zone-compare-modal').classList.add('hidden');
             document.getElementById('zcm-captured').src = '';
             document.getElementById('zcm-reference').src = '';
+        }
+
+        // The page of one saved result (/r/<id>): the same link the line system logs
+        async function copyResultLink(btn) {
+            const r = btn.closest('.history-row')._resultData;
+            if (!r || !r.result_id) return;
+            const url = `${location.origin}/r/${r.result_id}`;
+            try {
+                await navigator.clipboard.writeText(url);
+                toast('Link copied', 'success');
+            } catch (e) {
+                window.prompt('Link to this result:', url);     // no clipboard access: show it to copy by hand
+            }
         }
 
         function printPassport(btn) {

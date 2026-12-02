@@ -289,6 +289,7 @@ class TestRetakeAfterSave:
         assert app_module._resave_retaken_zone(s, 1) is None
         rec = self._rec(app_module, rid)
         assert rec["zones"][1]["status"] == "ok" and "decision_log" not in rec
+        assert s["checked"] == {}       # not left behind to be saved as a second record
 
     def test_the_next_board_never_touches_the_saved_one(self, authed_client, session_with_zones):
         sid, _ = session_with_zones
@@ -314,3 +315,57 @@ class TestRetakeAfterSave:
         s["checked"] = {0: dict(self.OK)}
         assert app_module._resave_retaken_zone(s, 0) is None
         assert self._rec(app_module, rid)["overall_status"] == "warn"
+
+    def test_the_phone_sees_the_saved_board_until_it_is_done(self, authed_client, session_with_zones):
+        """After saving, the phone must not be shown ten unchecked zones: it sees the
+        saved board, Retry Failed hands it the zones to retake, and a retake that
+        turns the board OK finishes it."""
+        sid, zones = session_with_zones
+        import app as app_module
+        if not app_module.MONGO_AVAILABLE:
+            pytest.skip("needs MongoDB")
+        s = app_module.sessions[sid]
+        s["serial"] = "SN-RETAKE-9"
+        s["checked"] = {i: dict(self.WARN if i == 0 else self.OK) for i in range(len(zones))}
+        rid = authed_client.post(f"/api/session/{sid}/save_result", json={}).get_json()["result_id"]
+        token = authed_client.post(f"/api/session/{sid}/mobile_qr").get_json()["token"]
+        info = lambda: authed_client.get(f"/api/mobile/{token}/info").get_json()
+
+        d = info()
+        assert d["saved_result"] == rid and d["zones_checked"] == len(zones)
+        assert d["zones"][0] == dict(d["zones"][0], checked=True, status="warn")
+        assert all(z["status"] == "ok" for z in d["zones"][1:]) and d["inspection_state"] == "waiting_decision"
+
+        assert authed_client.post(f"/api/mobile/{token}/retry_failed").get_json()["cleared"] == 1
+        d = info()
+        assert d["zones"][0]["checked"] is False and d["inspection_state"] == "scanning"
+        assert d["zones_checked"] == len(zones) - 1
+
+        s["checked"] = {0: dict(self.OK)}
+        assert app_module._resave_retaken_zone(s, 0)["overall"] == "ok"
+        d = info()
+        assert d["zones"][0] == dict(d["zones"][0], checked=True, status="ok")
+        assert d["inspection_state"] == "complete" and d["zones_checked"] == len(zones)
+
+        # the phone moves on: nothing is saved twice, and it is a new board now
+        assert authed_client.post(f"/api/mobile/{token}/skip").get_json()["saved"] is False
+        d = info()
+        assert d["saved_result"] is None and d["zones_checked"] == 0 and d["inspection_state"] == "scanning"
+        assert app_module._results_col.count_documents({"session_id": sid}) == 1
+
+    def test_a_retake_that_stays_bad_asks_again(self, authed_client, session_with_zones):
+        sid, zones = session_with_zones
+        import app as app_module
+        if not app_module.MONGO_AVAILABLE:
+            pytest.skip("needs MongoDB")
+        s = app_module.sessions[sid]
+        s["serial"] = "SN-RETAKE-10"
+        s["checked"] = {i: dict(self.WARN if i == 0 else self.OK) for i in range(len(zones))}
+        authed_client.post(f"/api/session/{sid}/save_result", json={})
+        token = authed_client.post(f"/api/session/{sid}/mobile_qr").get_json()["token"]
+        authed_client.post(f"/api/session/{sid}/retry_failed")            # pressed on the desktop
+        assert authed_client.get(f"/api/mobile/{token}/info").get_json()["zones"][0]["checked"] is False
+        s["checked"] = {0: dict(self.WARN)}
+        assert app_module._resave_retaken_zone(s, 0)["overall"] == "warn"
+        d = authed_client.get(f"/api/mobile/{token}/info").get_json()
+        assert d["zones"][0]["status"] == "warn" and d["inspection_state"] == "waiting_decision"
