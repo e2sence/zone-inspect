@@ -546,8 +546,8 @@
                             inspection result stores the recipe version it was checked with.</p>
                         <p>While no draft is open, the recipe page shows what the line is using: the reference with
                             the numbered zones, and for each zone its subzones, the number of good samples, how many
-                            defect samples the calibration catches, the OK limit and whether the part-in-place check
-                            works; above the table, how many boards were inspected with this version and how they
+                            defect samples the calibration catches, the OK limit and whether the known-defect check
+                            is on; above the table, how many boards were inspected with this version and how they
                             came out.</p>
                         <h4>Studio steps</h4>
                         <ul>
@@ -609,21 +609,28 @@
                             suggests a retake. Changing samples,
                             zones or the reference makes the calibration out of date: recalibrate before
                             publishing.</p>
-                        <p><strong>Part in place.</strong> A missing part whose position differs from board to
-                            board (a wire clip over a relay, a cable tie) may not raise the score: at every spot some
-                            good boards show the bare surface too. For a zone with at least 2 defect samples of the
-                            type <em>Missing</em>, calibration builds a second check: it compares the zone as a whole
-                            with the good samples and with the <em>Missing</em> ones. The report shows it as the row
-                            <strong>Part in place</strong>. <em>works</em>: every sample lands on its own side; during
-                            inspection a zone that looks like the <em>Missing</em> samples is a DEFECT whatever its
-                            score, and those samples count as caught. <em>off</em>: some samples look like the other
-                            kind; they are listed under Review: usually the zone is cut out wrongly in them. Exclude
-                            or retake them and recalibrate. Shoot the <em>Missing</em> samples the same way as the
-                            good ones (distance, angle, phone): the check compares whole pictures, so a different way
-                            of shooting can be mistaken for the missing part. Other defect types do not use this
-                            check: a new box gets the type <em>Other</em>, choose <em>Missing</em> only when a part
-                            is absent. If the check is <em>off</em> for samples where nothing is missing (an extra
-                            wire, a blot), change their type and recalibrate.</p>
+                        <p><strong>Known defects.</strong> Some defects do not raise the score: a missing part
+                            whose position differs from board to board (a wire clip over a relay), or a thin wire across
+                            a part that looks different on every board. For a zone with at least 2 defect samples,
+                            calibration builds a second check: it compares the zone as a whole with the good samples
+                            and with the defect samples. The report shows it as the row <strong>Known defects</strong>:</p>
+                        <ul>
+                            <li><em>on</em>: during inspection a zone that looks like the defect samples is a DEFECT
+                                whatever its score, and those samples count as caught.</li>
+                            <li><em>available</em>: the samples separate, but the check is not used until you press
+                                <strong>Use it</strong>. It compares whole pictures, so defect samples photographed
+                                differently from the line's photos (distance, angle, phone) make it flag good boards.
+                                Switch it on when the defect samples are shot the way operators shoot, and check a few
+                                good boards after publishing. A check built only from samples of the type
+                                <em>Missing</em> is on by itself. Your choice is kept when you recalibrate.</li>
+                            <li><em>off</em>, good samples look like the defect ones: they are listed under Review;
+                                usually such a photo shows the defect itself or the zone is cut out wrongly in it.
+                                Exclude or retake them and recalibrate.</li>
+                            <li><em>off</em>, the defect samples do not stand apart: nothing to fix, these defects are
+                                judged by the score alone.</li>
+                        </ul>
+                        <p>A defect sample that looks like the good ones as a whole picture (one of a kind, or a
+                            small defect) is left out of this check and judged by the score.</p>
                         <h4>Requirements for publishing</h4>
                         <ul>
                             <li>At least 15 good samples for every zone.</li>
@@ -663,6 +670,14 @@
                         </ul>
                         <p>Samples that could not be aligned to the reference are not counted. Step 4 offers
                             <span class="kw">Try to align again</span> for them.</p>
+                        <p><strong>Defect samples from the line.</strong> Step 5 has the same block. It offers every
+                            inspected zone photo, not only the ones that ended up not OK: the photo worth adding is
+                            often a defect the recipe judged OK. The filters are <span class="kw">Not OK</span> (how
+                            the zone ended up in the saved inspection), <span class="kw">Marked by operator</span>
+                            (the operator decided it is not OK; these are ticked) and <span class="kw">All</span>. An
+                            added photo is a defect sample for its zone only; label it (draw a box around the defect)
+                            before it counts. A photo can be one sample: once added as good or as defect it is no
+                            longer offered. The two lists are cleared separately.</p>
                         <h4>Trial publishing</h4>
                         <p>A new product often has no defect boards yet and only a few good ones. When the only
                             thing missing is samples, step 7 offers <span class="kw">Publish as trial</span>: the lead
@@ -1494,7 +1509,7 @@ key = apk_...
                             результат инспекции хранит номер версии рецепта.</p>
                         <p>Пока черновик не открыт, страница рецепта показывает, с чем работает линия: эталон с
                             пронумерованными зонами, а по каждой зоне — подзоны, число хороших образцов, сколько
-                            дефектных образцов ловит калибровка, порог OK и работает ли проверка «деталь на месте»;
+                            дефектных образцов ловит калибровка, порог OK и включена ли проверка известных дефектов;
                             над таблицей — сколько плат проверено этой версией и с каким итогом.</p>
                         <h4>Шаги Studio</h4>
                         <ul>
@@ -1556,21 +1571,29 @@ key = apk_...
                             добавляется совет переснять.
                             Изменение образцов, зон или эталона делает калибровку устаревшей: перед публикацией
                             откалибруйте заново.</p>
-                        <p><strong>Деталь на месте.</strong> Отсутствие детали, положение которой меняется от платы
-                            к плате (скоба поверх реле, стяжка), может не поднять оценку: в любом месте зоны у части
-                            исправных плат тоже видна голая поверхность. Для зоны, у которой есть хотя бы 2 дефектных
-                            образца с типом <em>Missing</em>, калибровка строит вторую проверку: сравнивает зону целиком
-                            с хорошими образцами и с образцами <em>Missing</em>. В отчёте это строка
-                            <strong>Part in place</strong>. <em>works</em> — каждый образец оказался на своей стороне;
-                            при инспекции зона, похожая на образцы <em>Missing</em>, получает DEFECT при любой оценке,
-                            а эти образцы считаются пойманными. <em>off</em> — часть образцов похожа на чужую группу;
-                            они показаны в списке Review: обычно на них зона вырезана неверно. Исключите или
-                            переснимите их и откалибруйте заново. Снимайте образцы <em>Missing</em> так же, как
-                            хорошие (расстояние, ракурс, телефон): проверка сравнивает картинки целиком, и другой
-                            способ съёмки можно принять за отсутствие детали. Для других типов дефектов эта проверка
-                            не используется: новая рамка получает тип <em>Other</em>, выбирайте <em>Missing</em>,
-                            только когда детали нет. Если проверка в состоянии <em>off</em> для образцов, где ничего
-                            не пропало (лишний провод, пятно), смените им тип и откалибруйте заново.</p>
+                        <p><strong>Известные дефекты.</strong> Некоторые дефекты не поднимают оценку: отсутствие
+                            детали, положение которой меняется от платы к плате (скоба поверх реле), или тонкий провод
+                            поверх детали, которая на каждой плате выглядит по-своему. Для зоны, у которой есть хотя бы
+                            2 дефектных образца, калибровка строит вторую проверку: сравнивает зону целиком с хорошими
+                            образцами и с дефектными. В отчёте это строка <strong>Known defects</strong>:</p>
+                        <ul>
+                            <li><em>on</em> — при инспекции зона, похожая на дефектные образцы, получает DEFECT при
+                                любой оценке, а эти образцы считаются пойманными.</li>
+                            <li><em>available</em> — образцы разделяются, но проверка не используется, пока вы не
+                                нажмёте <strong>Use it</strong>. Она сравнивает картинки целиком, поэтому, если
+                                дефектные образцы сняты не так, как снимают на линии (расстояние, ракурс, телефон),
+                                она будет браковать исправные платы. Включайте её, когда дефектные образцы сняты так
+                                же, как снимают операторы, и после публикации проверьте несколько исправных плат.
+                                Проверка, построенная только из образцов типа <em>Missing</em>, включена сама. Ваш
+                                выбор сохраняется при перекалибровке.</li>
+                            <li><em>off</em>, хорошие образцы похожи на дефектные — они показаны в списке Review;
+                                обычно на таком снимке виден сам дефект или зона вырезана неверно. Исключите или
+                                переснимите их и откалибруйте заново.</li>
+                            <li><em>off</em>, дефектные образцы не выделяются — исправлять нечего, такие дефекты
+                                оцениваются только по оценке.</li>
+                        </ul>
+                        <p>Дефектный образец, который как целая картинка похож на хорошие (единственный в своём роде
+                            или с мелким дефектом), в эту проверку не входит и оценивается по оценке.</p>
                         <h4>Требования для публикации</h4>
                         <ul>
                             <li>Не меньше 15 хороших образцов на каждую зону.</li>
@@ -1612,6 +1635,14 @@ key = apk_...
                         </ul>
                         <p>Образцы, которые не удалось выровнять по эталону, не учитываются. Для них на шаге 4
                             есть кнопка <span class="kw">Try to align again</span>.</p>
+                        <p><strong>Дефектные образцы с линии.</strong> На шаге 5 есть такой же блок. Он предлагает
+                            все снятые фото зон, а не только те, что вышли не OK: чаще всего добавить стоит как раз
+                            дефект, который рецепт признал годным. Фильтры: <span class="kw">Not OK</span> (чем зона
+                            закончилась в сохранённой проверке), <span class="kw">Marked by operator</span> (оператор
+                            решил, что зона не OK; такие отмечены галочкой) и <span class="kw">All</span>. Добавленное
+                            фото становится дефектным образцом только своей зоны; чтобы оно пошло в зачёт, отметьте
+                            дефект рамкой (Label). Одно фото — один образец: добавленное как хорошее или как дефектное
+                            больше не предлагается. Списки очищаются отдельно.</p>
                         <h4>Пробная публикация</h4>
                         <p>У нового изделия часто ещё нет плат с дефектами и мало исправных. Когда не хватает
                             только образцов, на шаге 7 появляется кнопка <span class="kw">Publish as trial</span>:

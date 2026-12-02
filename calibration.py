@@ -44,7 +44,7 @@ MARGIN_RANGE = (0.50, 2.50)   # OK limit ÷ worst good score, per zone
 DEFECT_BAND = 1.25         # DEFECT above t_ok × DEFECT_BAND
 MIN_GOOD_TO_CALIBRATE = 5
 VIEW_DEVIATION_MAX = 20.0  # degrees from the typical viewpoint of the good samples
-PRESENCE_MIN_MISSING = 2   # defect samples marked "missing" a zone needs for the part-in-place check
+PRESENCE_MIN_MISSING = 2   # defect samples that stand apart from the good ones, for the known-defect check
 VIEW_GOOD = 10.0           # live hint on the phone is green up to here
 
 
@@ -241,12 +241,14 @@ def scores(raw_map, norm, valid, geom: ZoneGeom):
     return zone, subs, m
 
 
-# ─── Part in place ───────────────────────────────────────────────────────────
-# A missing part whose position floats from board to board (a wire clip over a
-# relay) is not unusual anywhere: at every spot some good boards show the bare
-# surface too. So next to the anomaly model a zone with defect samples marked
-# "missing" gets a second check: is the photo, as a whole, closer to the good
-# samples or to the ones where the part is missing?
+# ─── Known defects ───────────────────────────────────────────────────────────
+# Some defects are not unusual anywhere in the zone. A missing part whose
+# position floats from board to board (a wire clip over a relay): at every spot
+# some good boards show the bare surface too. A thin wire across a capacitor
+# whose top looks different on every board. So next to the anomaly model a zone
+# with defect samples gets a second check: is the photo, as a whole, closer to
+# the good samples or to the defect ones? ("presence" in names and stored data:
+# the check began as "is the part in place".)
 
 def descriptor(f: torch.Tensor, valid) -> np.ndarray:
     """One vector for the whole zone: mean patch descriptor over the valid cells."""
@@ -273,9 +275,62 @@ def presence_report(GV: list, MV: list, good_ids: list, missing_ids: list) -> di
             "missing_ids": list(missing_ids), "wrong_side": wrong}
 
 
+def known_defect_check(GV: list, MV: list, good_ids: list, defect_ids: list, types: list) -> dict:
+    """presence_report over the defect samples that have a look of their own.
+
+    A defect sample that lands on the good side (one of a kind, or its defect
+    hardly changes the whole picture) is left to the anomaly score: it is
+    dropped from this check. The check is on when 2+ defect samples remain and
+    no good sample looks like them.
+
+    A good sample that sits among the defect ones (a photo of a defective
+    board filed as good) pulls them to the good side too. So the defect
+    samples are first judged without the good samples that look like defects;
+    such a good sample then stays on the wrong side and is named."""
+    n = len(MV)
+    keep, dropped = list(range(n)), []
+
+    def drop(k, sc):
+        keep.remove(k)
+        dropped.append({"sample_id": defect_ids[k], "score": round(sc, 4)})
+
+    if n >= PRESENCE_MIN_MISSING:
+        first = presence_report(GV, MV, good_ids, defect_ids)
+        trusted = [v for v, sc in zip(GV, first["good_scores"]) if sc <= 0] or GV
+        for k in range(n):
+            sc = presence_score(MV[k], trusted, MV[:k] + MV[k + 1:])
+            if sc <= 0:
+                drop(k, sc)
+    rep = None
+    while len(keep) >= PRESENCE_MIN_MISSING:
+        rep = presence_report(GV, [MV[k] for k in keep], good_ids, [defect_ids[k] for k in keep])
+        goods_off = [w for w in rep["wrong_side"] if w["kind"] == "good"]
+        out = [(k, sc) for k, sc in zip(keep, rep["missing_scores"]) if sc <= 0]
+        if goods_off or not out:
+            rep["wrong_side"] = goods_off
+            break
+        for k, sc in out:
+            drop(k, sc)
+        rep = None
+    if rep is None:         # fewer than 2 defect samples stand apart from the good ones
+        return {"active": False, "n_good": len(GV), "n_missing": 0, "good_scores": [],
+                "missing_scores": [], "missing_ids": [], "types": [], "wrong_side": [],
+                "dropped": dropped, "keep": []}
+    rep.update(active=not rep["wrong_side"], dropped=dropped, keep=list(keep),
+               types=[types[k] for k in keep])
+    return rep
+
+
+def presence_on(p: dict | None) -> bool:
+    """The check is used: its samples separate (`active`) and it is switched on
+    for the zone (`enabled`; calibrations made before the switch existed were
+    built from "missing" samples only and are on)."""
+    return bool(p) and bool(p.get("active")) and bool(p.get("enabled", True))
+
+
 def _presence_catches(z: dict, d: dict) -> bool:
     p = z.get("presence") or {}
-    return bool(p.get("active")) and d.get("sample_id") in p.get("missing_ids", [])
+    return presence_on(p) and d.get("sample_id") in p.get("missing_ids", [])
 
 
 # ─── Thresholds ──────────────────────────────────────────────────────────────
@@ -293,10 +348,16 @@ def _clamp_margin(m):
     return round(float(min(max(m, MARGIN_RANGE[0]), MARGIN_RANGE[1])), 4)
 
 
-def apply_margin(calib: dict, margin: float | None = None, zone_margins: dict | None = None) -> dict:
+def apply_margin(calib: dict, margin: float | None = None, zone_margins: dict | None = None,
+                 known_defects: dict | None = None) -> dict:
     """Recompute thresholds and per-sample outcomes (no feature extraction).
     margin: default for all zones; zone_margins: {zone index: margin} chosen
-    per zone in Studio. Subzones follow their zone's margin."""
+    per zone in Studio. Subzones follow their zone's margin.
+    known_defects: {zone index: bool} switches the known-defect check of a zone."""
+    for zi, on in (known_defects or {}).items():
+        for z in calib["zones"]:
+            if z["zone"] == int(zi) and z.get("presence"):
+                z["presence"]["enabled"] = bool(on)
     if margin is not None:
         calib["margin"] = _clamp_margin(margin)
         for z in calib["zones"]:
@@ -362,7 +423,8 @@ _STAGES = (("load", 0.25), ("features", 0.45), ("loo", 0.2), ("defects", 0.1))
 
 
 def calibrate(version: dict, samples: list, load_photo, progress=lambda msg, frac=None: None,
-              margin: float = MARGIN_DEFAULT, zone_margins: dict | None = None):
+              margin: float = MARGIN_DEFAULT, zone_margins: dict | None = None,
+              known_defects: dict | None = None):
     """Build per-zone models from derived samples.
     load_photo(sample) → BGR image. progress(message, fraction 0..1) is called
     after every photo. Returns (calib dict, {zone index: npz bytes})."""
@@ -469,28 +531,36 @@ def calibrate(version: dict, samples: list, load_photo, progress=lambda msg, fra
         suspects = _suspects([s for s, _, _ in goods], good_scores, dev,
                              [(s, r["score"]) for (s, _, _), r in zip(defects, drows)])
         presence, GV, MV = None, [], []
-        miss = [k for k, (s, _, _) in enumerate(defects)
-                if any(d.get("zone") == zi and d.get("type") == "missing" for d in s.get("defects", []))]
-        if len(miss) >= PRESENCE_MIN_MISSING:
+        if len(defects) >= PRESENCE_MIN_MISSING:
+            def mark_type(smp):     # "missing" wins: it changes the verdict's wording
+                ts = [d.get("type") or "other" for d in smp.get("defects", []) if d.get("zone") == zi]
+                return "missing" if "missing" in ts else (ts[0] if ts else "other")
             GV = [descriptor(f, geom.valid_mask(cov)) for f, (_, _, cov) in zip(FG, goods)]
-            MV = [descriptor(FD[k], geom.valid_mask(defects[k][2])) for k in miss]
-            presence = presence_report(GV, MV, [s["id"] for s, _, _ in goods],
-                                       [defects[k][0]["id"] for k in miss])
-            for k, sc in zip(miss, presence["missing_scores"]):
+            allv = [descriptor(f, geom.valid_mask(cov)) for f, (_, _, cov) in zip(FD, defects)]
+            presence = known_defect_check(GV, allv, [s["id"] for s, _, _ in goods],
+                                          [s["id"] for s, _, _ in defects],
+                                          [mark_type(s) for s, _, _ in defects])
+            keep = presence.pop("keep")
+            MV = [allv[k] for k in keep]
+            # The check compares whole pictures, so defect samples photographed
+            # differently from the line's photos make it flag good boards (seen
+            # on a real recipe: 5 of 19). It cannot tell that from its own
+            # samples, so a person switches it on per zone. Only a check built
+            # purely from "missing" samples is on by itself, as before.
+            prev = (known_defects or {}).get(zi)
+            presence["enabled"] = bool(prev) if prev is not None else (
+                bool(presence["types"]) and all(t == "missing" for t in presence["types"]))
+            for k, sc in zip(keep, presence["missing_scores"]):
                 drows[k]["presence_score"] = sc
-            by_id = {s["id"]: (s, r) for (s, _, _), r in
-                     list(zip(goods, [{"score": g} for g in good_scores])) + list(zip(defects, drows))}
+            good_by_id = {s["id"]: (s, g) for (s, _, _), g in zip(goods, good_scores)}
             for w in presence["wrong_side"]:
-                smp, row = by_id[w["sample_id"]]
-                reason = ("part-in-place check: looks like the samples with the part missing"
-                          if w["kind"] == "good" else
-                          "part-in-place check: looks like the good samples (if no part is missing here, "
-                          "change the defect type from Missing)")
+                smp, score = good_by_id[w["sample_id"]]
+                reason = "known-defect check: looks like the defect samples of this zone"
                 hit = next((x for x in suspects if x["sample_id"] == w["sample_id"]), None)
                 if hit:
                     hit["reasons"].append(reason)
                 else:
-                    suspects.append({"sample_id": w["sample_id"], "kind": w["kind"], "score": row["score"],
+                    suspects.append({"sample_id": w["sample_id"], "kind": "good", "score": score,
                                      "view_dev": dev.get(w["sample_id"]), "device": smp.get("device"),
                                      "reasons": [reason]})
         calib["zones"].append({
@@ -557,9 +627,11 @@ class ZoneModel:
         self.norm = data["norm"].astype(np.float32)
         self.cal = zcal
         self.presence = None
-        if (zcal.get("presence") or {}).get("active") and "pres_good" in data.files:
+        if presence_on(zcal.get("presence")) and "pres_good" in data.files:
             self.presence = (list(data["pres_good"].astype(np.float32)),
                              list(data["pres_missing"].astype(np.float32)))
+            # older calibrations built the check from "missing" samples only
+            self.presence_types = zcal["presence"].get("types") or ["missing"] * len(self.presence[1])
 
     def inspect(self, photo, H):
         """→ dict with status, score, thresholds, maps and subzone outcomes,
@@ -587,9 +659,12 @@ class ZoneModel:
         status = status_of(zsc, t_ok, t_def)
         presence = None
         if self.presence:
-            ps = presence_score(descriptor(f, valid), *self.presence)
-            presence = {"score": round(ps, 3), "status": "missing" if ps > 0 else "present"}
+            v = descriptor(f, valid)
+            ps = presence_score(v, *self.presence)
+            presence = {"score": round(ps, 3), "status": "defect" if ps > 0 else "ok"}
             if ps > 0:
+                nearest = int(np.argmin([float(np.linalg.norm(v - b)) for b in self.presence[1]]))
+                presence["type"] = self.presence_types[nearest]
                 status = "defect"
         return {"status": status, "presence": presence, "score": round(zsc, 3),
                 "t_ok": t_ok, "t_def": t_def, "coverage": round(share, 3),

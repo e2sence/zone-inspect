@@ -16,12 +16,11 @@
     let rec = null;        // recipe header + versions
     let draft = null;      // draft version (with summary/check)
     let samples = [];
-    let lineCands = null;      // zone photos from saved inspections (null = not loaded)
-    let lineInfo = {};         // the whole answer: live version, counts
-    let lineOpen = false;
-    let lineFilter = 'new';    // new | accepted | all
-    let lineZone = '';         // zone label, '' = all zones
-    let lineShowCleared = false;
+    // Zone photos from saved inspections that can become samples, per kind of sample.
+    // cands: null = not loaded; info: the whole answer (live version, counts);
+    // filter: good → new | accepted | all, defect → notok | marked | all; zone: label, '' = all
+    const newLine = kind => ({ cands: null, info: {}, open: false, filter: kind === 'good' ? 'new' : 'notok', zone: '', showCleared: false });
+    const lineSt = { good: newLine('good'), defect: newLine('defect') };
     let step = 1;
     let zonesDirty = false;
     let pollTimer = null;
@@ -117,7 +116,7 @@
     async function openRecipe(id, startStep) {
         stopPoll();
         sampleZone.good = sampleZone.defect = 'all';
-        lineCands = null; lineInfo = {}; lineOpen = false; lineFilter = 'new'; lineZone = ''; lineShowCleared = false;
+        lineSt.good = newLine('good'); lineSt.defect = newLine('defect');
         try {
             rec = await api(`/api/recipes/${id}`);
         } catch (e) { toast(e.message, 'error'); return; }
@@ -158,7 +157,7 @@
             const subs = z.subzones.map(s => `${esc(s.label)}${s.critical ? ' <span class="chip warn">crit</span>' : ''}`).join(', ');
             const caught = !z.n_defects ? '<span class="st-muted">no samples</span>'
                 : `<b class="${z.caught === z.n_defects ? 'ok' : 'bad'}">${z.caught}/${z.n_defects}</b>`;
-            const pres = z.presence == null ? '' : z.presence ? '<span class="chip ok">part in place</span>' : '<span class="chip warn">part in place: off</span>';
+            const pres = z.presence ? '<span class="chip ok" title="The zone is also compared, as a whole, with the defect samples">known defects</span>' : '';
             return `<tr><td class="n">${i + 1}</td><td class="name">${esc(z.label)}</td>
                 <td>${subs || '<span class="st-muted">—</span>'}</td>
                 <td class="n">${z.calibrated ? z.n_good : '—'}</td><td class="n">${z.calibrated ? caught : '—'}</td>
@@ -486,7 +485,7 @@
                 </div>
             </div>
             ${stale}${unaligned}
-            ${good ? '<div data-line></div>' : ''}
+            <div data-line="${kind}"></div>
             <div class="st-row st-between" style="margin:12px 0 6px"><span class="st-muted">${zf === 'all' ? `${list.length} photo(s)`
                     : zf === 'none' ? `${shown.length} photo(s) that count for no zone`
                     : `${counted(shown)} photo(s) count for ${esc(zoneLabel(zi))}${shown.length > counted(shown) ? ` (+${shown.length - counted(shown)} excluded)` : ''}, shown as the zone is cut out of each`}</span>
@@ -508,60 +507,73 @@
         }));
         const dev = el.querySelector('[data-device]');
         try { dev.value = localStorage.getItem('zi_studio_device') || ''; } catch (e) { /* ignore */ }
-        if (good) renderLine(el.querySelector('[data-line]'));
+        renderLine(el.querySelector('[data-line]'), kind);
     }
 
-    // Good samples from the line: zone photos of saved inspections that ended up OK
-    async function loadLine() {
-        try { lineInfo = await api(`/api/recipes/${rec.id}/line_samples`); lineCands = lineInfo.candidates; }
-        catch (e) { lineInfo = {}; lineCands = []; }
+    // Samples from the line. Good: zone photos of saved inspections that ended up OK.
+    // Defect: any inspected zone photo — a defect the recipe let through is the one to add.
+    async function loadLine(kind) {
+        const L = lineSt[kind];
+        try { L.info = await api(`/api/recipes/${rec.id}/line_samples?kind=${kind}`); L.cands = L.info.candidates; }
+        catch (e) { L.info = {}; L.cands = []; }
     }
 
-    function renderLine(box) {
+    function renderLine(box, kind) {
         if (!box) return;
-        if (lineCands === null) {
+        const L = lineSt[kind], good = kind === 'good';
+        const again = () => renderLine(document.querySelector(`[data-line="${kind}"]`), kind);
+        if (L.cands === null) {
             const id = rec.id;
-            loadLine().then(() => { if (rec && rec.id === id) renderLine(document.querySelector('[data-line]')); });
+            loadLine(kind).then(() => { if (rec && rec.id === id) again(); });
             return;
         }
-        if (!lineCands.length) { box.innerHTML = ''; return; }
-        const notAdded = lineCands.filter(c => !c.added);
+        if (!L.cands.length) { box.innerHTML = ''; return; }
+        const notAdded = L.cands.filter(c => !c.added);
         const offered = notAdded.filter(c => !c.cleared);          // what "Clear the list" has not hidden
         const clearedN = notAdded.length - offered.length;
-        const pool = lineShowCleared ? notAdded : offered;
+        const pool = L.showCleared ? notAdded : offered;
         const isNew = c => c.new, isAcc = c => c.accepted_by_operator;
-        const live = lineInfo.live_version;
+        const notOk = c => c.effective !== 'ok', marked = c => c.marked_defect;
+        const preTick = good ? isAcc : marked;
+        const live = L.info.live_version;
 
-        const summary = offered.length
-            ? `${offered.length} zone photo(s) from saved inspections ended up OK and can become good samples:
+        const summary = !offered.length
+            ? (notAdded.length ? 'nothing new to add.' : `all ${L.cands.length} zone photo(s) from saved inspections are already added.`)
+            : good ? `${offered.length} zone photo(s) from saved inspections ended up OK and can become good samples:
                ${offered.filter(isNew).length} new${live ? ` (inspected with the live v${live})` : ''},
                ${offered.filter(isAcc).length} accepted by an operator.`
-            : notAdded.length ? 'nothing new to add.' : `all ${lineCands.length} OK zone photo(s) from saved inspections are already added.`;
+            : `${offered.length} zone photo(s) from saved inspections can become defect samples:
+               ${offered.filter(notOk).length} ended up not OK, ${offered.filter(marked).length} marked by an operator.`;
         const head = `<div class="st-confirm" style="border-color:var(--accent);background:var(--accent-dim)">
             <span><b>From the line:</b> ${summary}</span>
-            ${notAdded.length ? `<button class="btn btn-sm" data-line-toggle>${lineOpen ? 'Hide' : (offered.length ? 'Review and add' : `Show cleared (${clearedN})`)}</button>` : ''}</div>`;
-        if (!lineOpen || !notAdded.length) {
+            ${notAdded.length ? `<button class="btn btn-sm" data-line-toggle>${L.open ? 'Hide' : (offered.length ? 'Review and add' : `Show cleared (${clearedN})`)}</button>` : ''}</div>`;
+        if (!L.open || !notAdded.length) {
             box.innerHTML = head;
         } else {
             // Filters: which photos to look at
-            let filter = lineFilter;
+            let filter = L.filter;
             if (filter === 'new' && !pool.some(isNew)) filter = pool.some(isAcc) ? 'accepted' : 'all';
-            const byFilter = filter === 'new' ? pool.filter(isNew) : filter === 'accepted' ? pool.filter(isAcc) : pool;
+            if (filter === 'notok' && !pool.some(notOk)) filter = 'all';
+            const byFilter = pool.filter({ new: isNew, accepted: isAcc, notok: notOk, marked }[filter] || (() => true));
             const zoneNames = [...new Set(pool.map(c => c.zone_label))];
-            if (lineZone && !zoneNames.includes(lineZone)) lineZone = '';
-            const shown = lineZone ? byFilter.filter(c => c.zone_label === lineZone) : byFilter;
+            if (L.zone && !zoneNames.includes(L.zone)) L.zone = '';
+            const shown = L.zone ? byFilter.filter(c => c.zone_label === L.zone) : byFilter;
             const tab = (key, label, n) => `<button class="btn btn-sm${filter === key ? '' : ' btn-outline'}" data-line-filter="${key}"${n ? '' : ' disabled'}>${label} (${n})</button>`;
             box.innerHTML = head + `
-                <p class="st-hint" style="margin:8px 0">Photos an operator accepted are where the recipe was wrong, so they teach it most;
+                <p class="st-hint" style="margin:8px 0">${good
+                    ? `Photos an operator accepted are where the recipe was wrong, so they teach it most;
                     they are ticked. Photos it already judged OK add little and every sample makes checks slower — tick them only for variety.
-                    Each photo counts only for the zone it was checked for. Recalibrate in step 6 afterwards.</p>
+                    Each photo counts only for the zone it was checked for. Recalibrate in step 6 afterwards.`
+                    : `Add the photos where the zone really has a defect. A defect the recipe judged OK teaches it most: look under All.
+                    Photos an operator marked as not OK are ticked. Each photo counts only for the zone it was checked for.
+                    After adding, label each one (draw a box around the defect), then recalibrate in step 6.`}</p>
                 <div class="st-row" style="margin-bottom:8px">
-                    ${tab('new', 'New', pool.filter(isNew).length)}
-                    ${tab('accepted', 'Accepted by operator', pool.filter(isAcc).length)}
+                    ${good ? tab('new', 'New', pool.filter(isNew).length) + tab('accepted', 'Accepted by operator', pool.filter(isAcc).length)
+                        : tab('notok', 'Not OK', pool.filter(notOk).length) + tab('marked', 'Marked by operator', pool.filter(marked).length)}
                     ${tab('all', 'All', pool.length)}
                     <select data-line-zone aria-label="Zone" style="padding:3px 6px;background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:var(--radius)">
                         <option value="">All zones</option>
-                        ${zoneNames.map(z => `<option value="${esc(z)}"${z === lineZone ? ' selected' : ''}>${esc(z)}</option>`).join('')}</select>
+                        ${zoneNames.map(z => `<option value="${esc(z)}"${z === L.zone ? ' selected' : ''}>${esc(z)}</option>`).join('')}</select>
                 </div>
                 <div class="st-row st-between" style="margin-bottom:8px">
                     <span class="st-row">
@@ -569,82 +581,89 @@
                         <button class="btn btn-sm btn-outline" data-line-none>Select none</button>
                         <button class="btn btn-sm" data-line-add></button></span>
                     <span class="st-row">
-                        ${clearedN ? `<label class="st-row" style="cursor:pointer"><input type="checkbox" data-line-cleared${lineShowCleared ? ' checked' : ''}> show cleared (${clearedN})</label>` : ''}
-                        ${clearedN && lineShowCleared ? '<button class="btn btn-sm btn-outline" data-line-restore title="Offer the cleared photos again">Restore cleared</button>' : ''}
+                        ${clearedN ? `<label class="st-row" style="cursor:pointer"><input type="checkbox" data-line-cleared${L.showCleared ? ' checked' : ''}> show cleared (${clearedN})</label>` : ''}
+                        ${clearedN && L.showCleared ? '<button class="btn btn-sm btn-outline" data-line-restore title="Offer the cleared photos again">Restore cleared</button>' : ''}
                         ${offered.length ? `<button class="btn btn-sm btn-outline" data-line-clear title="Stop offering these photos. Nothing is deleted; photos from later inspections will appear here again.">Clear the list (${offered.length})</button>` : ''}</span>
                 </div>
                 <div class="st-thumbs">${shown.map((c, i) => `
                     <div class="st-thumb${c.cleared ? ' excluded' : ''}">
                         <img src="${esc(c.image)}" data-zoom="${esc(c.image)}" loading="lazy" alt="Inspection photo"
                             data-caption="${esc(c.zone_label)} · ${esc(c.serial || 'no serial')} · ${esc(fmtDate(c.timestamp))}">
-                        <div class="meta"><div class="chips"><span class="chip ok">${esc(c.zone_label)}</span>
-                            ${c.accepted_by_operator ? `<span class="chip warn" title="Calculated ${esc(c.calculated)}; the operator decided it is OK">was ${esc(c.calculated)}</span>` : ''}
+                        <div class="meta"><div class="chips"><span class="chip ${good ? 'ok' : ''}">${esc(c.zone_label)}</span>
+                            ${good ? '' : `<span class="chip ${c.effective === 'ok' ? 'ok' : c.effective === 'warn' ? 'warn' : 'bad'}" title="How this zone ended up in the saved inspection">${esc(c.effective)}</span>`}
+                            ${good && c.accepted_by_operator ? `<span class="chip warn" title="Calculated ${esc(c.calculated)}; the operator decided it is OK">was ${esc(c.calculated)}</span>` : ''}
+                            ${!good && c.marked_defect ? `<span class="chip warn" title="Calculated ${esc(c.calculated)}; the operator decided it is not OK">marked by operator</span>` : ''}
                             ${c.new ? '<span class="chip acc" title="Inspected with the version that is live now">new</span>' : ''}
                             ${c.cleared ? '<span class="chip">cleared</span>' : ''}</div>
                             <span class="st-muted">${esc(c.serial || 'no serial')}</span>
                             <span class="st-muted">${esc(fmtDate(c.timestamp))}${c.recipe_version ? ' · v' + c.recipe_version : ''}${c.operator ? ' · ' + esc(c.operator) : ''}</span>
-                            <label class="st-row" style="cursor:pointer"><input type="checkbox" data-line-pick="${i}"${c.accepted_by_operator ? ' checked' : ''}> add</label></div>
+                            <label class="st-row" style="cursor:pointer"><input type="checkbox" data-line-pick="${i}"${preTick(c) ? ' checked' : ''}> add</label></div>
                     </div>`).join('') || '<p class="st-muted">No photos match this filter.</p>'}</div>`;
             const picks = () => [...box.querySelectorAll('[data-line-pick]')];
             const addBtn = box.querySelector('[data-line-add]');
             const count = () => {
                 const n = picks().filter(p => p.checked).length;
-                addBtn.textContent = `Add ${n} as good sample(s)`;
+                addBtn.textContent = `Add ${n} as ${kind} sample(s)`;
                 addBtn.disabled = !n;
             };
             picks().forEach(p => p.addEventListener('change', count));
             box.querySelector('[data-line-all]').addEventListener('click', () => { picks().forEach(p => { p.checked = true; }); count(); });
             box.querySelector('[data-line-none]').addEventListener('click', () => { picks().forEach(p => { p.checked = false; }); count(); });
-            addBtn.addEventListener('click', () => addLine(picks().filter(p => p.checked).map(p => shown[+p.dataset.linePick]), addBtn));
-            box.querySelectorAll('[data-line-filter]').forEach(b => b.addEventListener('click', () => { lineFilter = b.dataset.lineFilter; renderLine(box); }));
-            box.querySelector('[data-line-zone]').addEventListener('change', e => { lineZone = e.target.value; renderLine(box); });
+            addBtn.addEventListener('click', () => addLine(picks().filter(p => p.checked).map(p => shown[+p.dataset.linePick]), addBtn, kind));
+            box.querySelectorAll('[data-line-filter]').forEach(b => b.addEventListener('click', () => { L.filter = b.dataset.L.filter; renderLine(box, kind); }));
+            box.querySelector('[data-line-zone]').addEventListener('change', e => { L.zone = e.target.value; renderLine(box, kind); });
             const sc = box.querySelector('[data-line-cleared]');
-            if (sc) sc.addEventListener('change', () => { lineShowCleared = sc.checked; renderLine(box); });
+            if (sc) sc.addEventListener('change', () => { L.showCleared = sc.checked; renderLine(box, kind); });
             const clr = box.querySelector('[data-line-clear]');
-            if (clr) clr.addEventListener('click', () => confirmClick(clr, `Confirm: stop offering ${offered.length} photo(s)`, () => clearLine(false)));
+            if (clr) clr.addEventListener('click', () => confirmClick(clr, `Confirm: stop offering ${offered.length} photo(s)`, () => clearLine(false, kind)));
             const rst = box.querySelector('[data-line-restore]');
-            if (rst) rst.addEventListener('click', () => clearLine(true));
+            if (rst) rst.addEventListener('click', () => clearLine(true, kind));
             count();
         }
         const tg = box.querySelector('[data-line-toggle]');
         if (tg) tg.addEventListener('click', () => {
-            lineOpen = !lineOpen;
-            if (lineOpen && !offered.length) lineShowCleared = true;
-            renderLine(box);
+            L.open = !L.open;
+            if (L.open && !offered.length) L.showCleared = true;
+            renderLine(box, kind);
         });
     }
 
     // "Clear the list" is shared by everyone who edits the recipe; nothing is deleted
-    async function clearLine(restore) {
+    async function clearLine(restore, kind) {
+        const L = lineSt[kind];
         try {
-            lineInfo = await api(`/api/recipes/${rec.id}/line_samples/clear`, { method: 'POST', json: restore ? { restore: true } : {} });
-            lineCands = lineInfo.candidates;
-            if (restore) lineShowCleared = false; else lineOpen = false;
+            L.info = await api(`/api/recipes/${rec.id}/line_samples/clear`, { method: 'POST', json: { kind, ...(restore ? { restore: true } : {}) } });
+            L.cands = L.info.candidates;
+            if (restore) L.showCleared = false; else L.open = false;
             toast(restore ? 'Cleared photos are offered again' : 'List cleared — photos from later inspections will appear here', 'success');
         } catch (e) { toast(e.message, 'error'); }
-        renderLine(document.querySelector('[data-line]'));
+        renderLine(document.querySelector(`[data-line="${kind}"]`), kind);
     }
 
-    async function addLine(items, btn) {
+    async function addLine(items, btn, kind) {
+        const L = lineSt[kind];
         btn.disabled = true;
         let added = 0, notAligned = 0, rest = items.map(c => ({ result_id: c.result_id, zone: c.zone }));
         try {
             // The server takes a limited number per request (each photo is aligned on arrival)
             while (rest.length) {
                 toast(`Adding ${rest.length} photo(s) from the line…`, 'info');
-                const d = await api(`/api/recipes/${rec.id}/line_samples`, { method: 'POST', json: { items: rest } });
+                const d = await api(`/api/recipes/${rec.id}/line_samples`, { method: 'POST', json: { items: rest, kind } });
                 applyState(d);
                 added += d.added; notAligned += d.not_aligned;
                 if (!d.left || !d.added) break;
-                await loadLine();
-                const still = new Set(lineCands.filter(c => !c.added).map(c => c.result_id + '/' + c.zone));
+                await loadLine(kind);
+                const still = new Set(L.cands.filter(c => !c.added).map(c => c.result_id + '/' + c.zone));
                 rest = rest.filter(it => still.has(it.result_id + '/' + it.zone));
             }
-            toast(notAligned ? `${added} added, ${notAligned} of them could not be aligned` : `${added} added — recalibrate in step 6`,
+            toast(notAligned ? `${added} added, ${notAligned} of them could not be aligned`
+                : kind === 'good' ? `${added} added — recalibrate in step 6` : `${added} added — label each one (draw a box around the defect)`,
                 notAligned ? 'warn' : 'success');
         } catch (e) { toast(e.message, 'error'); }
-        lineOpen = false;
-        await loadLine();
+        L.open = false;
+        // a photo is one sample: what was added here is no longer offered in the other list
+        lineSt[kind === 'good' ? 'defect' : 'good'].cands = null;
+        await loadLine(kind);
         await refreshSamples();
         renderAll();
     }
@@ -836,21 +855,29 @@
         return z.margin ?? cal.margin;
     }
 
-    // A sample marked Missing is caught by the part-in-place check when that check works
-    const byPresence = (z, d) => !!(z.presence && z.presence.active && z.presence.missing_ids.includes(d.sample_id));
+    // A defect sample is caught by the known-defect check when that check works and covers it
+    const byPresence = (z, d) => !!(z.presence && z.presence.active && z.presence.enabled !== false && z.presence.missing_ids.includes(d.sample_id));
+
+    const presenceOn = p => !!(p && p.active && p.enabled !== false);
 
     function presenceRow(z) {
         const p = z.presence;
         if (!p) return '';
-        const text = p.active
-            ? `<span class="chip ok">works</span> a board that looks like the “Missing” samples is a DEFECT`
-            : `<span class="chip warn">off</span> ${p.wrong_side.length} sample(s) look like the other kind, see Review`;
+        const nd = (p.dropped || []).length;
+        const on = presenceOn(p);
+        const btn = p.active ? ` <button class="btn btn-sm btn-outline" data-known="${z.zone}" data-on="${on ? 0 : 1}">${on ? 'Turn off' : 'Use it'}</button>` : '';
+        const left = nd ? ` · ${nd} more look like good ones and are left to the score` : '';
+        const text = on ? `<span class="chip ok">on</span> a board that looks like these ${p.n_missing} defect sample(s) is a DEFECT${left}`
+            : p.active ? `<span class="chip">available</span> tells ${p.n_good} good and ${p.n_missing} defect sample(s) apart; not used${left}`
+            : p.wrong_side.length ? `<span class="chip warn">off</span> ${p.wrong_side.length} good sample(s) look like the defect samples, see Review`
+            : '<span class="chip">off</span> the defect samples do not stand apart from the good ones as whole pictures';
         const tip = p.active
-            ? `Tells the ${p.n_good} good and ${p.n_missing} “Missing” samples apart. During inspection a zone that looks like the “Missing” ones is a DEFECT whatever its score.`
-            : 'Exclude or retake the samples listed under Review, then recalibrate. If no part is missing in these defect samples, change their type from Missing to another one: this check is only for missing parts.';
-        return `<tr class="cal-sub"><td class="name">Part in place</td><td class="n">${p.n_good}</td><td class="n">${p.n_missing}</td>
-            <td colspan="6" title="${esc(tip)}">${text}</td>
-            <td class="n ${p.active ? 'ok' : 'bad'}">${p.active ? p.n_missing : 0}/${p.n_missing}</td><td></td></tr>`;
+            ? 'The zone as a whole is compared with the good samples and with the defect samples; a zone closer to the defect samples is a DEFECT whatever its score. Use it when the defect samples are photographed the same way as boards on the line (distance, angle, phone): otherwise a different way of shooting is mistaken for the defect. After publishing, check a few good boards.'
+            : p.wrong_side.length ? 'A good sample that looks like the defect samples usually shows the defect itself, or the zone is cut out wrongly in it. Exclude or retake the samples listed under Review, then recalibrate.'
+            : 'Nothing to fix: these defects are judged by the score alone. The check needs at least 2 defect samples that look alike and unlike the good ones.';
+        return `<tr class="cal-sub"><td class="name">Known defects</td><td class="n">${p.n_good}</td><td class="n">${p.n_missing}</td>
+            <td colspan="6" title="${esc(tip)}">${text}${btn}</td>
+            <td class="n ${on ? 'ok' : ''}">${on ? `${p.n_missing}/${p.n_missing}` : '—'}</td><td></td></tr>`;
     }
 
     function outcomes(cal) {
@@ -984,6 +1011,16 @@
             } catch (err) { toast(err.message, 'error'); }
         }));
         $('cal-reset').addEventListener('click', () => { calibEdits = {}; renderCalibration(); });
+        rep.querySelectorAll('[data-known]').forEach(b => b.addEventListener('click', async () => {
+            try {
+                const d = await api(`/api/recipes/${rec.id}/draft/calibration`,
+                    { method: 'PUT', json: { known_defects: { [b.dataset.known]: b.dataset.on === '1' } } });
+                draft.calibration = d.calibration;
+                applyState(d);
+                toast(b.dataset.on === '1' ? 'Known-defect check is on for this zone' : 'Known-defect check is off for this zone', 'success');
+                renderCalibration(); renderTabs(); renderPublish();
+            } catch (err) { toast(err.message, 'error'); }
+        }));
         $('cal-save').addEventListener('click', async () => {
             try {
                 const d = await api(`/api/recipes/${rec.id}/draft/calibration`, { method: 'PUT', json: { zones: calibEdits } });
@@ -1172,7 +1209,7 @@
         const box = { x: Math.max(0, Math.min(a.x, p.x)), y: Math.max(0, Math.min(a.y, p.y)), w: Math.abs(p.x - a.x), h: Math.abs(p.y - a.y) };
         box.w = Math.min(box.w, 1 - box.x); box.h = Math.min(box.h, 1 - box.y);
         if (box.w < 0.005 || box.h < 0.005) { drawLabel(); return; }
-        lb.boxes.push({ box, type: 'other' });     // Missing switches the part-in-place check on: a deliberate choice
+        lb.boxes.push({ box, type: 'other' });
         drawLabel(); renderLabelList();
     });
     function closeLabel() { $('label-overlay').classList.add('hidden'); lb.sample = null; lb.img = null; }

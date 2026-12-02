@@ -1326,8 +1326,10 @@ def _check_zone_calibrated(s: dict, photo, from_mobile: bool, photo_path,
                    "warn": "Warning ⚠️ — unusual area, check it",
                    "defect": "Defect ❌ — outside the normal variation"}[res["status"]]
         presence = res.get("presence")
-        if presence and presence["status"] == "missing":
-            verdict = "Defect ❌ — a part is missing: the zone looks like the defect samples marked Missing"
+        if presence and presence["status"] == "defect":
+            verdict = ("Defect ❌ — a part is missing: the zone looks like the defect samples marked Missing"
+                       if presence.get("type") == "missing" else
+                       "Defect ❌ — the zone looks like the defect samples of this recipe")
         view_dev = res.get("view_dev")
         off_angle = view_dev is not None and view_dev > calibration_mod.VIEW_DEVIATION_MAX
         result["view_dev"] = view_dev
@@ -2983,7 +2985,7 @@ def studio_live_summary(tid):
             "n_defects": len(c["defects"]) if c else 0,
             "caught": c.get("caught", 0) if c else 0,
             "t_ok": c.get("t_ok") if c else None,
-            "presence": (c.get("presence") or {}).get("active") if c and c.get("presence") else None,
+            "presence": calibration_mod.presence_on(c.get("presence")) if c and c.get("presence") else None,
         })
     line = {"total": 0, "ok": 0, "warn": 0, "defect": 0, "last": None}
     for row in _results_col.aggregate([
@@ -3307,7 +3309,12 @@ def _run_calibration(tid: str, user: str):
             draft, samples, load_photo, progress,
             margin=old.get("margin") or calibration_mod.MARGIN_DEFAULT,
             # limits chosen per zone survive recalibration (same zone index)
-            zone_margins={z["zone"]: z["margin"] for z in old.get("zones", []) if z.get("margin")})
+            zone_margins={z["zone"]: z["margin"] for z in old.get("zones", []) if z.get("margin")},
+            # the lead's choice for the known-defect check survives a recalibration
+            # (a check that was working before the switch existed counts as on)
+            known_defects={z["zone"]: calibration_mod.presence_on(z["presence"])
+                           for z in old.get("zones", [])
+                           if z.get("presence") and ("enabled" in z["presence"] or z["presence"].get("active"))})
         job.update(message="Saving the model", progress=0.95)
         for z in cal["zones"]:
             key = f"{_r2_tpl_prefix(tid)}v{draft['version']}/calib/zone_{z['zone']}.npz"
@@ -3375,7 +3382,8 @@ def studio_calibration_status(tid):
 @app.route("/api/recipes/<tid>/draft/calibration", methods=["PUT"])
 def studio_set_strictness(tid):
     """Change the OK limits of an existing calibration:
-    {"zones": {"<zone index>": OK limit}} per zone, or {"margin": m} for all."""
+    {"zones": {"<zone index>": OK limit}} per zone, or {"margin": m} for all;
+    {"known_defects": {"<zone index>": bool}} switches that check per zone."""
     err = _studio_guard()
     if err:
         return err
@@ -3387,11 +3395,13 @@ def studio_set_strictness(tid):
     body = request.get_json(silent=True) or {}
     cal = draft["calibration"]
     try:
-        if "zones" in body:
+        if "zones" in body or "known_defects" in body:
             worst = {z["zone"]: max(z["good_scores"]) for z in cal["zones"] if z["good_scores"]}
-            zone_margins = {int(k): float(v) / worst[int(k)] for k, v in body["zones"].items()
+            zone_margins = {int(k): float(v) / worst[int(k)] for k, v in (body.get("zones") or {}).items()
                             if int(k) in worst and worst[int(k)] > 0}
-            cal = calibration_mod.apply_margin(cal, zone_margins=zone_margins)
+            cal = calibration_mod.apply_margin(
+                cal, zone_margins=zone_margins,
+                known_defects={int(k): bool(v) for k, v in (body.get("known_defects") or {}).items()})
         else:
             cal = calibration_mod.apply_margin(cal, float(body.get("margin")))
     except (TypeError, ValueError, AttributeError):
@@ -3506,7 +3516,19 @@ def studio_list_samples(tid):
 LINE_SAMPLES_MAX = 60       # per request: each photo is aligned on arrival
 
 
-def _line_candidates(tid: str, draft: dict) -> list[dict]:
+def _line_kind(value) -> str:
+    return "defect" if value == "defect" else "good"
+
+
+def _line_cleared_key(kind: str) -> str:
+    # each list has its own "Clear the list" mark
+    return "line_cleared_until" if kind == "good" else "line_cleared_until_defect"
+
+
+def _line_candidates(tid: str, draft: dict, kind: str = "good") -> list[dict]:
+    """Zone photos of saved inspections that can become samples.
+    good: the zone ended up OK. defect: any inspected zone — the photo to add
+    is often the one the recipe judged OK although the board had a defect."""
     zones = draft.get("zones") or []
     taken = {(s["line"]["result_id"], s["line"]["zone"])
              for s in _samples_col.find({"recipe_id": tid, "line": {"$exists": True}},
@@ -3520,8 +3542,9 @@ def _line_candidates(tid: str, draft: dict) -> list[dict]:
             versions[ver] = (vdoc or {}).get("zones") or []
         vzones = versions[ver]
         for i, z in enumerate(r.get("zones") or []):
-            if (z.get("image") != f"zone_{i}.jpg" or _zone_effective_status(z) != "ok"
-                    or i >= len(vzones)):
+            effective = _zone_effective_status(z)
+            if (z.get("image") != f"zone_{i}.jpg" or i >= len(vzones)
+                    or effective not in (("ok",) if kind == "good" else ("ok", "warn", "defect"))):
                 continue
             box = {k: vzones[i][k] for k in ("x", "y", "w", "h")}
             # the zone of the draft this photo would count for, if it still exists
@@ -3535,8 +3558,13 @@ def _line_candidates(tid: str, draft: dict) -> list[dict]:
                 "draft_zone": match,
                 "serial": r.get("serial", ""), "operator": r.get("operator", ""),
                 "timestamp": r.get("timestamp", ""), "recipe_version": ver,
-                "calculated": calculated,
-                "accepted_by_operator": bool(z.get("user_decision")) or (sub_decided and calculated != "ok"),
+                "calculated": calculated, "effective": effective,
+                "accepted_by_operator": effective == "ok" and (
+                    bool(z.get("user_decision")) or (sub_decided and calculated != "ok")),
+                # the operator said "not OK" (whatever was calculated)
+                "marked_defect": effective != "ok" and (
+                    z.get("user_decision") in ("warn", "defect")
+                    or any(sz.get("user_decision") in ("warn", "defect") for sz in z.get("subzones") or [])),
                 "image": (f"/api/recipes/{tid}/line_samples/image?result_id={r['result_id']}&zone={i}"
                           + ("&mark=1" if z.get("photo_quad") else "")),
                 "image_file": z["image"],
@@ -3547,7 +3575,8 @@ def _line_candidates(tid: str, draft: dict) -> list[dict]:
 
 @app.route("/api/recipes/<tid>/line_samples", methods=["GET"])
 def studio_line_candidates(tid):
-    """Zone photos from saved inspections that can become good samples.
+    """Zone photos from saved inspections that can become good samples, or
+    with ?kind=defect defect samples.
     Each has `new` (inspected with the version that is live now) and `cleared`
     (hidden by "Clear the list" — kept, only not offered by default)."""
     err = _studio_guard()
@@ -3559,19 +3588,19 @@ def studio_line_candidates(tid):
     draft = _draft_of(tid)
     if not draft:
         return jsonify({"error": "No draft"}), 404
-    return jsonify(_line_state(tid, doc, draft))
+    return jsonify(_line_state(tid, doc, draft, _line_kind(request.args.get("kind"))))
 
 
-def _line_state(tid: str, doc: dict, draft: dict) -> dict:
-    cleared_until = doc.get("line_cleared_until") or ""
+def _line_state(tid: str, doc: dict, draft: dict, kind: str = "good") -> dict:
+    cleared_until = doc.get(_line_cleared_key(kind)) or ""
     live = doc.get("active_version")
-    cands = [c for c in _line_candidates(tid, draft) if c["draft_zone"] is not None]
+    cands = [c for c in _line_candidates(tid, draft, kind) if c["draft_zone"] is not None]
     for c in cands:
         c.pop("box"), c.pop("image_file")
         c["new"] = live is not None and c["recipe_version"] == live
         c["cleared"] = bool(cleared_until) and c["timestamp"] <= cleared_until
     offered = [c for c in cands if not c["added"] and not c["cleared"]]
-    return {"candidates": cands,
+    return {"candidates": cands, "kind": kind,
             # "new" keeps its old meaning for older pages: how many can be added
             "new": len(offered),
             "offered": len(offered),
@@ -3596,18 +3625,20 @@ def studio_clear_line_candidates(tid):
     if not draft:
         return jsonify({"error": "No draft"}), 404
     body = request.get_json(silent=True) or {}
+    kind = _line_kind(body.get("kind"))
+    key = _line_cleared_key(kind)
     if body.get("restore"):
         until = ""
     else:
-        stamps = [c["timestamp"] for c in _line_candidates(tid, draft)
+        stamps = [c["timestamp"] for c in _line_candidates(tid, draft, kind)
                   if c["draft_zone"] is not None and not c["added"]]
-        until = max(stamps + [doc.get("line_cleared_until") or ""])
+        until = max(stamps + [doc.get(key) or ""])
     _templates_col.update_one({"id": tid}, {"$set": {
-        "line_cleared_until": until,
+        key: until,
         "line_cleared_by": getattr(request, "auth_user", ""),
         "line_cleared_at": recipes_mod.now_iso()}})
-    doc["line_cleared_until"] = until
-    return jsonify({"status": "ok", **_line_state(tid, doc, draft)})
+    doc[key] = until
+    return jsonify({"status": "ok", **_line_state(tid, doc, draft, kind)})
 
 
 @app.route("/api/recipes/<tid>/line_samples/image")
@@ -3636,8 +3667,9 @@ def studio_line_candidate_image(tid):
 
 @app.route("/api/recipes/<tid>/line_samples", methods=["POST"])
 def studio_add_line_samples(tid):
-    """Add the chosen line photos to the draft as good samples.
-    Body: {"items": [{"result_id": ..., "zone": N}, ...]}."""
+    """Add the chosen line photos to the draft as good samples, or with
+    "kind": "defect" as defect samples (to be labelled afterwards).
+    Body: {"items": [{"result_id": ..., "zone": N}, ...], "kind": "good"}."""
     err = _studio_guard()
     if err:
         return err
@@ -3647,11 +3679,12 @@ def studio_add_line_samples(tid):
     if not draft:
         return jsonify({"error": "No draft"}), 404
     body = request.get_json(silent=True) or {}
+    kind = _line_kind(body.get("kind"))
     wanted = {(str(it.get("result_id")), it.get("zone")) for it in body.get("items") or []
               if isinstance(it, dict)}
     if not wanted:
         return jsonify({"error": "Nothing selected"}), 400
-    chosen = [c for c in _line_candidates(tid, draft)
+    chosen = [c for c in _line_candidates(tid, draft, kind)
               if (c["result_id"], c["zone"]) in wanted
               and c["draft_zone"] is not None and not c["added"]]
     left = max(0, len(chosen) - LINE_SAMPLES_MAX)
@@ -3663,11 +3696,12 @@ def studio_add_line_samples(tid):
             continue
         try:
             board = "" if c["serial"].lower() == "unrecognized" else c["serial"]
-            s = _store_sample(tid, draft, data, "good", "", board, "line", extra={
+            s = _store_sample(tid, draft, data, kind, "", board, "line", extra={
                 "only_zones": [c["box"]],
                 "line": {"result_id": c["result_id"], "zone": c["zone"],
                          "serial": c["serial"], "operator": c["operator"],
                          "inspected_at": c["timestamp"], "calculated": c["calculated"],
+                         "effective": c["effective"],
                          "accepted_by_operator": c["accepted_by_operator"]}})
         except ValueError:
             missing += 1

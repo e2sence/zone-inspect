@@ -82,6 +82,7 @@ def test_zone_limit_and_missed_detail(setup):
     import copy
     cal = copy.deepcopy(calib)
     z = cal["zones"][0]
+    z.pop("presence", None)         # this test is about the score alone
     worst = max(z["good_scores"])
     for d in z["defects"]:          # synthetic defects are far too obvious for the limit range
         d["score"] = worst * 1.5
@@ -216,6 +217,8 @@ def test_presence_counts_as_caught_without_features():
     assert on["zones"][0]["caught"] == 2 and on["zones"][0]["subzones"][0]["caught"] == 2
     assert on["missed"] == 0
     assert all(d["status"] == "ok" for d in on["zones"][0]["defects"])      # the score alone misses them
+    switched_off = C.apply_margin(calib(True), known_defects={0: False})
+    assert switched_off["zones"][0]["caught"] == 0 and switched_off["missed"] == 2
     off = C.apply_margin(calib(False))
     assert off["zones"][0]["caught"] == 0
     # the samples that pass are the miss; the check being off is not a second one
@@ -265,6 +268,7 @@ def test_presence_check_built_from_missing_samples(presence):
     z = calib["zones"][0]
     p = z["presence"]
     assert p["active"] and p["n_good"] == 8 and p["n_missing"] == 3 and not p["wrong_side"]
+    assert p["enabled"] is True                 # built from "missing" samples only: on by itself
     assert max(p["good_scores"]) < 0 < min(p["missing_scores"])
     assert all(d["presence_score"] > 0 for d in z["defects"])
     # Inspection: the verdict does not depend on the anomaly limit any more
@@ -278,28 +282,68 @@ def test_presence_check_built_from_missing_samples(presence):
 
     good = run(shoot(board, ZONE, quality=88, brightness=8))
     bad = run(shoot(board, ZONE, defect=True, quality=88))
-    assert good["status"] == "ok" and good["presence"]["status"] == "present"
-    assert bad["status"] == "defect" and bad["presence"]["status"] == "missing"
+    assert good["status"] == "ok" and good["presence"]["status"] == "ok"
+    assert bad["status"] == "defect" and bad["presence"]["status"] == "defect"
+    assert bad["presence"]["type"] == "missing" and "type" not in good["presence"]
 
 
-def test_presence_check_off_when_samples_do_not_separate(presence):
+def test_defect_sample_that_looks_good_is_left_to_the_score(presence):
+    """One mislabelled or one-of-a-kind defect sample must not switch the check off."""
     C, nn, board, sift, version, _, (calib, blobs) = presence
     z = calib["zones"][0]
     p = z["presence"]
-    assert not p["active"]
-    assert ("200", "defect") in [(w["sample_id"], w["kind"]) for w in p["wrong_side"]]
-    sus = {x["sample_id"]: x for x in z["suspects"]}
-    assert any("looks like the good samples" in r for r in sus["200"]["reasons"])
-    assert "pres_good" not in np.load(__import__("io").BytesIO(blobs[0])).files
-    model = C.ZoneModel(ZONE, version["ref_size"], z, blobs[0])
-    assert model.presence is None
+    assert p["active"] and p["n_missing"] == 3 and not p["wrong_side"]
+    assert [d["sample_id"] for d in p["dropped"]] == ["200"] and "200" not in p["missing_ids"]
+    row = {d["sample_id"]: d for d in z["defects"]}
+    assert "presence_score" not in row["200"] and row["100"]["presence_score"] > 0
+    assert not C._presence_catches(z, row["200"]) and C._presence_catches(z, row["100"])
+    assert not any(x["sample_id"] == "200" for x in z["suspects"])          # nothing to fix about it
+    data = np.load(__import__("io").BytesIO(blobs[0]))
+    assert len(data["pres_missing"]) == 3
+    assert C.ZoneModel(ZONE, version["ref_size"], z, blobs[0]).presence is not None
 
 
-def test_no_presence_check_without_missing_marks(setup):
-    C, *_, calib, blobs = setup
-    assert "presence" not in calib["zones"][0]
-    model = C.ZoneModel(ZONE, [1200, 900], calib["zones"][0], blobs[0])
-    assert model.presence is None
+def test_known_defect_check_rules():
+    import calibration as C
+    v = lambda x: np.array([x, 0.0], np.float32)
+    g = [v(i * 0.1) for i in range(5)]
+    d = [v(5.0), v(5.1)]
+    on = C.known_defect_check(g, d, list("abcde"), ["x", "y"], ["missing", "other"])
+    assert on["active"] and on["missing_ids"] == ["x", "y"] and on["types"] == ["missing", "other"] and on["keep"] == [0, 1]
+    # a good sample among the defect ones: the check is off and names it
+    off = C.known_defect_check(g + [v(5.05)], d, list("abcdef"), ["x", "y"], ["other", "other"])
+    assert not off["active"] and [w["sample_id"] for w in off["wrong_side"]] == ["f"]
+    # a defect sample that looks good is dropped; with one left there is no check
+    one = C.known_defect_check(g, [v(5.0), v(0.25)], list("abcde"), ["x", "y"], ["other", "other"])
+    assert not one["active"] and one["n_missing"] == 0 and not one["wrong_side"]
+    assert {x["sample_id"] for x in one["dropped"]} == {"x", "y"}      # alone, x has no look-alike either
+    # ... with three, the two alike stay
+    two = C.known_defect_check(g, d + [v(0.25)], list("abcde"), ["x", "y", "z"], ["other"] * 3)
+    assert two["active"] and two["missing_ids"] == ["x", "y"] and [x["sample_id"] for x in two["dropped"]] == ["z"]
+
+
+def test_check_is_built_for_any_defect_type(setup):
+    """Not only "missing": the synthetic defects carry no type at all."""
+    C, nn, board, sift, version, calib, blobs = setup
+    import copy
+    p = calib["zones"][0]["presence"]
+    assert p["active"] and p["types"] == ["other", "other"]
+    # ... but a person switches it on: it can mistake a way of shooting for the defect
+    assert p["enabled"] is False and not C.presence_on(p)
+    assert C.ZoneModel(ZONE, version["ref_size"], calib["zones"][0], blobs[0]).presence is None
+    on = C.apply_margin(copy.deepcopy(calib), known_defects={0: True})["zones"][0]
+    assert C.presence_on(on["presence"])
+    model = C.ZoneModel(ZONE, version["ref_size"], dict(on, t_ok=1e9, t_def=1e9), blobs[0])
+    img = cv2.imdecode(np.frombuffer(shoot(board, ZONE, defect=True, quality=88), np.uint8), 1)
+    H, _ = nn.estimate_homography(board, img, sift)
+    res = model.inspect(img, H)
+    assert res["status"] == "defect" and res["presence"]["type"] == "other"
+
+
+def test_old_calibration_without_types_reads_as_missing(presence):
+    C, nn, board, sift, version, (calib, blobs), _ = presence
+    z = dict(calib["zones"][0], presence={k: v for k, v in calib["zones"][0]["presence"].items() if k != "types"})
+    assert C.ZoneModel(ZONE, version["ref_size"], z, blobs[0]).presence_types == ["missing"] * 3
 
 
 def test_fingerprint_tracks_missing_marks():

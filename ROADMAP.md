@@ -29,9 +29,10 @@ Was "Calibration Mode" in the old plan (phases 1–3 and auto-sensitivity).
 - A model of normal variation per zone, built from the good samples.
 - OK limit per zone, set from the good samples and checked against the defect samples; presets.
 - Suspect good samples are pointed out.
-- Part-in-place check: a zone with 2+ defect samples marked *Missing* is also compared, as a
-  whole, with the good and the *Missing* samples; switched on only when they separate. Tried on
-  one part so far (a wire clip over a relay, 16 of 16 line photos told apart).
+- Known-defect check: a zone with 2+ defect samples is also compared, as a whole, with the good
+  and the defect samples. On by itself only when built from *Missing* samples; otherwise the lead
+  switches it on per zone (it flagged 5 of 19 good line photos in one zone whose defect samples
+  were shot differently). Tried on a wire clip over a relay and a wire across a capacitor.
 - Viewpoint is measured relative to the good samples; a live hint on the phone
   viewfinder keeps the operator within it.
 

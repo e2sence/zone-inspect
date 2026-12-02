@@ -252,6 +252,16 @@ class TestRecipeLifecycle:
         assert d["summary"]["zones"][0]["defect"] == 2
         assert d["summary"]["zones"][0]["critical_subzones"][0]["defects"] == 2
         assert authed_client.get(f"/api/recipes/{tid}/live").status_code == 404      # nothing on the line yet
+        # The known-defect check is offered, not used, until the lead switches it on;
+        # the choice survives a recalibration.
+        z = d["calibration"]["zones"][0]
+        assert z["presence"]["active"] and z["presence"]["enabled"] is False
+        r = authed_client.put(f"/api/recipes/{tid}/draft/calibration", json={"known_defects": {"0": True}})
+        assert r.status_code == 200 and r.get_json()["calibration"]["zones"][0]["presence"]["enabled"] is True
+        assert r.get_json()["calibration"]["zones"][0]["t_ok"] == z["t_ok"]           # limits untouched
+        _calibrate(authed_client, tid)
+        d = authed_client.get(f"/api/recipes/{tid}/draft").get_json()
+        assert d["calibration"]["zones"][0]["presence"]["enabled"] is True and d["check"]["ok"], d["check"]
         assert authed_client.post(f"/api/recipes/{tid}/publish").status_code == 200
 
         listed = {t["id"]: t for t in authed_client.get("/api/templates").get_json()["templates"]}
@@ -271,7 +281,7 @@ class TestRecipeLifecycle:
         assert live["version"] == 1 and not live["trial"] and live["has_reference"]
         z = live["zones"][0]
         assert z["label"] == ZONE["label"] and z["calibrated"] and z["n_good"] == 15
-        assert (z["caught"], z["n_defects"]) == (2, 2) and z["t_ok"] > 0 and z["presence"] is None
+        assert (z["caught"], z["n_defects"]) == (2, 2) and z["t_ok"] > 0 and z["presence"] is True
         assert [s["critical"] for s in z["subzones"]] == [bool(s.get("critical")) for s in ZONE["subzones"]]
         assert live["line"]["total"] == 1 and live["line"]["last"]
         assert sum(live["line"][k] for k in ("ok", "warn", "defect")) == 1
@@ -479,6 +489,50 @@ class TestSamplesFromTheLine:
         summary = c.get(f"/api/recipes/{tid}/draft").get_json()["summary"]["zones"]
         assert [z["n_good"] for z in cal["zones"]] == [z["good"] for z in summary]
         assert cal["zones"][0]["n_good"] == before[0]["good"] + 2
+
+    def test_any_inspected_zone_can_become_a_defect_sample(self, mongo, nn, authed_client, board):
+        """The defect list offers every inspected zone photo: the one worth adding is
+        often a defect the recipe judged OK. It has its own "Clear the list"."""
+        import app as app_module
+        c = authed_client
+        tid, (r1, r2_, r3) = self._recipe_with_inspections(c, board)
+        url = f"/api/recipes/{tid}/line_samples"
+        good = {(x["result_id"], x["zone"]) for x in c.get(url).get_json()["candidates"]}
+        d = c.get(url + "?kind=defect").get_json()
+        got = {(x["result_id"], x["zone"]): x for x in d["candidates"]}
+        assert d["kind"] == "defect" and set(got) == {(r, z) for r in (r1, r2_, r3) for z in (0, 1)}
+        assert good < set(got) and (r3, 0) not in good
+        assert got[(r3, 0)]["effective"] != "ok" and not got[(r3, 0)]["marked_defect"]   # calculated, nobody decided
+        assert got[(r2_, 0)]["effective"] == "ok" and got[(r1, 0)]["effective"] == "ok"
+
+        # a missed defect (judged OK) and a caught one, added as defect samples
+        before = c.get(f"/api/recipes/{tid}/draft").get_json()["summary"]["zones"]
+        r = c.post(url, json={"kind": "defect", "items": [{"result_id": r1, "zone": 0},
+                                                          {"result_id": r3, "zone": 0}]}).get_json()
+        assert (r["added"], r["not_aligned"], r["left"]) == (2, 0, 0)
+        line = list(app_module._samples_col.find({"recipe_id": tid, "source": "line"}))
+        assert len(line) == 2 and all(x["kind"] == "defect" and x["only_zones"] and x["defects"] == [] for x in line)
+        assert {x["line"]["effective"] for x in line} == {"ok", got[(r3, 0)]["effective"]}
+        # not labelled yet: they do not count; with a box in the zone they do, for that zone only
+        assert r["summary"]["zones"][0]["defect"] == before[0]["defect"]
+        for x in line:
+            box = {"x": self.A["x"] + 0.05, "y": self.A["y"] + 0.05, "w": 0.05, "h": 0.05}
+            assert c.patch(f"/api/samples/{x['id']}", json={"defects": [{"box": box, "type": "other"}]}).status_code == 200
+        after = c.get(f"/api/recipes/{tid}/draft").get_json()["summary"]["zones"]
+        assert after[0]["defect"] == before[0]["defect"] + 2 and after[1]["defect"] == before[1]["defect"]
+        assert after[0]["good"] == before[0]["good"]
+
+        # a photo is one sample: it is no longer offered in either list
+        assert {(x["result_id"], x["zone"]) for x in c.get(url).get_json()["candidates"] if not x["added"]} \
+            == good - {(r1, 0)}
+        left = [x for x in c.get(url + "?kind=defect").get_json()["candidates"] if not x["added"]]
+        assert len(left) == 4
+
+        # clearing the defect list leaves the good list alone
+        cleared = c.post(url + "/clear", json={"kind": "defect"}).get_json()
+        assert cleared["offered"] == 0 and cleared["cleared"] == 4
+        assert c.get(url).get_json()["offered"] == len(good) - 1
+        assert c.post(url + "/clear", json={"kind": "defect", "restore": True}).get_json()["offered"] == 4
 
     def test_new_mark_and_shared_clearing(self, mongo, nn, flask_app, authed_client, board):
         """"New" = inspected with the version that is live now. "Clear the list" hides what
