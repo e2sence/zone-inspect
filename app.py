@@ -29,7 +29,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from flask import Flask, request, jsonify, render_template, send_file, make_response, redirect
+from flask import Flask, Response, request, jsonify, render_template, send_file, make_response, redirect
 from skimage.metrics import structural_similarity as ssim
 from auto_blend import auto_blend_images, detect_codes
 import r2_storage as r2
@@ -217,7 +217,8 @@ def _cleanup_sessions():
         time.sleep(120)  # check every 2 min
         now = time.time()
         expired = [sid for sid, s in sessions.items()
-                   if now - s.get("_last_active", s.get("_created", 0)) > SESSION_TTL]
+                   if now - s.get("_last_active", s.get("_created", 0))
+                   > s.get("_ttl", SESSION_TTL)]
         for sid in expired:
             sessions.pop(sid, None)
             _save_locks.pop(sid, None)
@@ -321,7 +322,7 @@ _PUBLIC_PREFIXES = ("/login", "/static/", "/api/mobile/",
 def _require_read_scope():
     """Return 403 JSON if current auth lacks read scope."""
     scope = getattr(request, "auth_scope", "full")
-    if scope not in ("read", "full"):
+    if scope not in ("read", "station", "full"):
         return jsonify({"error": "Forbidden: insufficient scope"}), 403
     return None
 
@@ -380,6 +381,13 @@ def _require_auth():
         if path.startswith("/api/v1/") and request.method == "GET":
             return None
         return jsonify({"error": "Forbidden: read-only API key"}), 403
+    # Station keys (a robot) run inspections through /api/v1/station/ and read
+    # like a read-only key; nothing else.
+    if scope == "station":
+        if path.startswith("/api/v1/station/") or (
+                path.startswith("/api/v1/") and request.method == "GET"):
+            return None
+        return jsonify({"error": "Forbidden: station API key"}), 403
 
 
 @app.after_request
@@ -1281,12 +1289,13 @@ def _zone_rank(s: dict, zi: int) -> int:
 
 
 def _check_zone_calibrated(s: dict, photo, from_mobile: bool, photo_path,
-                           expected_zone: int | None = None):
+                           expected_zone: int | None = None, strict_zone: bool = False):
     """Inspection with the recipe's model of normal variation. The zone is
     found by geometry (homography + coverage); the response has the same
     shape as the reference-comparison path, so the screens are unchanged.
     expected_zone: the zone the phone shows as current; it wins when it is
-    in the frame."""
+    in the frame. strict_zone: check expected_zone or nothing (a station says
+    which zone a photo is of; another zone in the frame is not a result)."""
     ref_img, zones = s["ref_img"], s["zones"]
     if s.get("_ref_sift") is None:
         s["_ref_sift"] = reference_sift(ref_img)
@@ -1302,8 +1311,12 @@ def _check_zone_calibrated(s: dict, photo, from_mobile: bool, photo_path,
             _, shares[zi] = m.geom.coverage(photo.shape, H)
     cands = [zi for zi in models if shares[zi] >= calibration_mod.ZONE_COVERAGE_MIN]
     cands.sort(key=lambda zi: (zi != expected_zone, _zone_rank(s, zi), -shares[zi]))
+    if strict_zone:
+        cands = [zi for zi in cands if zi == expected_zone]
     res = models[cands[0]].inspect(photo, H) if cands else None
     best = cands[0] if cands else (int(np.argmax(shares)) if shares else 0)
+    if strict_zone and not cands:
+        best = expected_zone
     result = {
         "matched": res is not None,
         "best_zone_index": best,
@@ -1377,7 +1390,7 @@ def _check_zone_calibrated(s: dict, photo, from_mobile: bool, photo_path,
             "zone_defects_b64": view_def,
             "score": result["best_score"], "photo_b64": photo_b64,
             "checked_at": _dt.now(_tz(_td(hours=8))).strftime("%Y-%m-%dT%H:%M:%S.%f"),
-            "operator": _check_auth() or s.get("operator", ""),
+            "operator": s.get("station") or _check_auth() or s.get("operator", ""),
             "zone_sensitivity": None, "subzone_sensitivity": None,
             "defect_info": {"status": status, "defect_pct": res["area_pct"], "verdict": verdict},
             "subzone_results": sub_results,
@@ -1415,7 +1428,8 @@ CHECK_CONCURRENCY = int(_os.environ.get("CHECK_CONCURRENCY", "2"))
 _check_slots = threading.BoundedSemaphore(CHECK_CONCURRENCY)
 
 
-def _check_zone_impl(sid, photo_img=None, sens_override=None, expected_zone=None):
+def _check_zone_impl(sid, photo_img=None, sens_override=None, expected_zone=None,
+                     strict_zone=False):
     if sid not in sessions:
         return jsonify({"error": "Session not found"}), 404
 
@@ -1475,7 +1489,7 @@ def _check_zone_impl(sid, photo_img=None, sens_override=None, expected_zone=None
     if s.get("calibration") and NN_AVAILABLE:
         return _check_zone_calibrated(s, photo, photo_img is not None,
                                       None if photo_img is not None else photo_path,
-                                      expected_zone=expected_zone)
+                                      expected_zone=expected_zone, strict_zone=strict_zone)
 
     ref_img = s["ref_img"]
     zones = s["zones"]
@@ -1580,6 +1594,8 @@ def _check_zone_impl(sid, photo_img=None, sens_override=None, expected_zone=None
     # STEP 4: Best candidate (skip zones already checked OK)
     ok_zones = {idx for idx, info in s["checked"].items()
                 if (info.get("defect_info") or {}).get("status") == "ok"}
+    if strict_zone:
+        ok_zones = set()        # the station names the zone, an OK one included
     scores = [0.0] * len(zones)
     for c in candidates:
         scores[c["idx"]] = c["score"]
@@ -1599,6 +1615,8 @@ def _check_zone_impl(sid, photo_img=None, sens_override=None, expected_zone=None
                                             _zone_rank(s, c["idx"]), -c["score"]))
     best_score = best["score"]
     matched = best_score >= THRESHOLD and best["extracted"] is not None
+    if strict_zone and best["idx"] != expected_zone:
+        matched = False
 
     if photo_img is not None:
         # Mobile photo — encode from memory
@@ -1715,7 +1733,7 @@ def _check_zone_impl(sid, photo_img=None, sens_override=None, expected_zone=None
             "score": best_score,
             "photo_b64": photo_b64,
             "checked_at": _dt.now(_tz8).strftime("%Y-%m-%dT%H:%M:%S.%f"),
-            "operator": _check_auth() or s.get("operator", ""),
+            "operator": s.get("station") or _check_auth() or s.get("operator", ""),
             "zone_sensitivity": zone_sens,
             "subzone_sensitivity": subzone_sens,
             "defect_info": {
@@ -2045,6 +2063,7 @@ def _save_inspection_record(s, sid, user_decisions=None, user_sub_decisions=None
         "serial": s.get("serial", ""),
         "serial_type": s.get("serial_type", ""),
         "operator": s.get("operator", ""),
+        **({"station": s["station"]} if s.get("station") else {}),
         # The group of whoever opened the session. The phone saves a board too
         # (all zones OK), and its requests carry no login: taking the group
         # from the request left such results without one — invisible to the
@@ -2615,6 +2634,307 @@ def api_v1_verdict():
     return jsonify(_gate_answer(serial, request.args.get("template", "").strip(), max_age))
 
 
+# ─── Station API: a robot (or any program) runs inspections ──────────────────
+# recipe → [ serial photo → zone photos → finish ] → next board. The station
+# asks, the server answers; a zone's verdict comes back in the answer to its
+# photo. Keys with scope "station" (auth_keys.json, api_keys) may use it.
+STATION_TTL = 3600             # an idle station session lives an hour
+
+
+def _station_error(code: str, message: str, http: int):
+    return jsonify({"error": code, "message": message}), http
+
+
+def _station_guard():
+    if getattr(request, "auth_scope", "full") not in ("station", "full"):
+        return _station_error("forbidden", "A station key is required", 403)
+    return None
+
+
+def _station_session(sid):
+    """(session, None) or (None, error). A key sees its own group's sessions."""
+    s = sessions.get(sid)
+    grp = getattr(request, "auth_group", None)
+    if not s or not s.get("station") or (grp is not None and s.get("group") != grp):
+        return None, _station_error(
+            "session_not_found",
+            "No such station session (the server restarted or the session "
+            "was idle too long): open a new one", 404)
+    s["_last_active"] = time.time()
+    return s, None
+
+
+def _station_progress(s) -> dict:
+    checked = sorted(i + 1 for i in s["checked"])
+    return {"checked": checked,
+            "remaining": [n for n in range(1, len(s["zones"]) + 1) if n not in checked]}
+
+
+def _station_zone_row(s, i: int) -> dict:
+    """One zone of the board in work, as the station sees it."""
+    row = {"n": i + 1, "label": s["zones"][i].get("label", ""), "status": None}
+    info = s["checked"].get(i)
+    if info:
+        a = info.get("anomaly") or {}
+        row.update(status=(info.get("defect_info") or {}).get("status"),
+                   verdict=(info.get("defect_info") or {}).get("verdict"),
+                   score=a.get("score"), limit=a.get("t_ok"))
+    return row
+
+
+def _station_previous(s, serial: str) -> dict:
+    """Earlier saved inspections of this serial that the session's group sees."""
+    if not MONGO_AVAILABLE:
+        return {"count": 0, "last": None}
+    q = {"serial": serial}
+    if s.get("group"):
+        q["group"] = s["group"]
+    last = _results_col.find_one(q, {"_id": 0}, sort=[("timestamp", -1)])
+    return {"count": _results_col.count_documents(q),
+            "last": _gate_verdict(last)["verdict"] if last else None}
+
+
+@app.route("/api/v1/station/session", methods=["POST"])
+def station_open():
+    """Load a recipe: {"recipe": name | "recipe_id": id, "station": name}."""
+    err = _station_guard()
+    if err:
+        return err
+    if not MONGO_AVAILABLE:
+        return _station_error("unavailable", "MongoDB unavailable", 503)
+    body = request.get_json(silent=True) or {}
+    station = " ".join(str(body.get("station") or "").split())[:40]
+    if not station:
+        return _station_error("bad_request", "station (a name for this station) is required", 400)
+    q = _group_filter(shared=True)
+    if body.get("recipe_id"):
+        q["id"] = str(body["recipe_id"])
+    elif body.get("recipe"):
+        q["name"] = str(body["recipe"])
+    else:
+        return _station_error("bad_request", "recipe (name) or recipe_id is required", 400)
+    found = [d for d in _templates_col.find(q, {"_id": 0}) if d.get("zones")]
+    if not found:
+        return _station_error("recipe_not_found",
+                              "No published recipe with this name for this key", 404)
+    if len(found) > 1:
+        return _station_error("recipe_ambiguous",
+                              "Several recipes have this name: use recipe_id "
+                              + ", ".join(d["id"] for d in found), 409)
+    meta = found[0]
+    grp = getattr(request, "auth_group", "") or ""
+    # One session per station name: a station that opens again (its program
+    # restarted) replaces its old session, a board in work there is dropped.
+    for old, o in list(sessions.items()):
+        if o.get("station") == station and (o.get("group") or "") == grp:
+            sessions.pop(old, None)
+            _save_locks.pop(old, None)
+    sid, err = _open_recipe_session(meta["id"], meta)
+    if err:
+        return _station_error("unavailable", "The recipe's reference image could not be read", 503)
+    s = sessions[sid]
+    s.update(station=station, operator=station, group=grp, _ttl=STATION_TTL,
+             _board=None, _station_key=getattr(request, "auth_user", ""))
+    return jsonify({
+        "session": sid, "station": station,
+        "recipe": {"id": meta["id"], "name": meta["name"],
+                   "version": s["template_version"], "trial": s["template_trial"]},
+        "serial_mask": s.get("barcode_mask", ""),
+        "zones": [{"n": i + 1, "label": z.get("label", ""),
+                   "box": [round(float(z[k]), 5) for k in ("x", "y", "w", "h")]}
+                  for i, z in enumerate(s["zones"])],
+        "reference_url": f"{_public_base_url()}/api/v1/station/{sid}/reference.jpg",
+        "session_ttl_seconds": STATION_TTL,
+    })
+
+
+@app.route("/api/v1/station/<sid>/reference.jpg")
+def station_reference(sid):
+    s, err = _station_session(sid)
+    if err:
+        return err
+    return Response(s["ref_path"].read_bytes(), mimetype="image/jpeg")
+
+
+@app.route("/api/v1/station/<sid>", methods=["GET"])
+def station_state(sid):
+    """State of the inspection in work. Changes nothing."""
+    s, err = _station_session(sid)
+    if err:
+        return err
+    board = s.get("_board")
+    rank = {"ok": 0, "warn": 1, "defect": 2}
+    seen = [(i.get("defect_info") or {}).get("status") for i in s["checked"].values()]
+    seen = [x for x in seen if x in rank]
+    return jsonify({
+        "session": sid, "station": s["station"],
+        "state": "board" if board else "idle",
+        "serial": board["serial"] if board else None,
+        "board_started": board["started"] if board else None,
+        "recipe": {"id": s.get("template_id"), "name": s.get("template_name"),
+                   "version": s.get("template_version"), "trial": bool(s.get("template_trial"))},
+        "zones": [_station_zone_row(s, i) for i in range(len(s["zones"]))] if board else
+                 [{"n": i + 1, "label": z.get("label", ""), "status": None}
+                  for i, z in enumerate(s["zones"])],
+        **(_station_progress(s) if board else
+           {"checked": [], "remaining": list(range(1, len(s["zones"]) + 1))}),
+        "overall_so_far": max(seen, key=rank.get) if (board and seen) else None,
+        "last_result": s.get("_station_last"),
+    })
+
+
+@app.route("/api/v1/station/<sid>/board", methods=["POST"])
+def station_board(sid):
+    """Start a board: a photo of its code, read here."""
+    err = _station_guard()
+    if err:
+        return err
+    s, err = _station_session(sid)
+    if err:
+        return err
+    if s.get("_board"):
+        return _station_error(
+            "board_open", f"Board {s['_board']['serial']} is not finished: finish or abort it first", 409)
+    live = _templates_col.find_one({"id": s["template_id"]}, {"active_version": 1, "version": 1}) \
+        if MONGO_AVAILABLE else None
+    live_v = (live or {}).get("active_version") or (live or {}).get("version")
+    if not live or live_v != s["template_version"]:
+        return _station_error(
+            "recipe_changed", "Another version of the recipe is on the line now: open the session again", 409)
+    file = request.files.get("photo")
+    img = cv2.imdecode(np.frombuffer(file.read(), np.uint8), cv2.IMREAD_COLOR) if file else None
+    if img is None:
+        return _station_error("bad_photo", "Field 'photo' must be an image (JPEG or PNG)", 422)
+    codes = [c for c in detect_codes(img, quick=False) if c.get("data")]
+    if not codes:
+        return _station_error("code_not_found",
+                              "No readable code in the photo: closer, sharper, less glare", 422)
+    mask = s.get("barcode_mask") or ""
+    best = next((c for c in codes if mask and c["data"].startswith(mask)), codes[0])
+    from datetime import datetime, timezone, timedelta
+    s["serial"], s["serial_type"] = best["data"], best["type"]
+    s["checked"] = {}
+    s.pop("_saved_board", None)
+    s["_finished"] = False
+    s["_board"] = {"serial": best["data"],
+                   "started": datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%dT%H:%M:%S")}
+    return jsonify({
+        "serial": best["data"], "type": best["type"],
+        "mask_ok": best["data"].startswith(mask) if mask else None,
+        "all_codes": [{"type": c["type"], "data": c["data"]} for c in codes],
+        "previous": _station_previous(s, best["data"]),
+        **_station_progress(s),
+    })
+
+
+@app.route("/api/v1/station/<sid>/zone/<int:n>", methods=["POST"])
+def station_zone(sid, n):
+    """A photo of zone n: checked now, the verdict is the answer. The photo is
+    checked as zone n or not at all; sent again, it replaces the zone."""
+    err = _station_guard()
+    if err:
+        return err
+    s, err = _station_session(sid)
+    if err:
+        return err
+    if not s.get("_board"):
+        return _station_error("no_board", "No board in work: send the serial photo first", 409)
+    if not 1 <= n <= len(s["zones"]):
+        return _station_error("zone_not_found", f"The recipe has zones 1..{len(s['zones'])}", 404)
+    file = request.files.get("photo")
+    img = cv2.imdecode(np.frombuffer(file.read(), np.uint8), cv2.IMREAD_COLOR) if file else None
+    if img is None:
+        return _station_error("bad_photo", "Field 'photo' must be an image (JPEG or PNG)", 422)
+    ref_h, ref_w = s["ref_img"].shape[:2]
+    h, w = img.shape[:2]
+    max_dim = max(ref_h, ref_w) * 2
+    if max(h, w) > max_dim:
+        k = max_dim / max(h, w)
+        img = cv2.resize(img, (int(w * k), int(h * k)))
+    try:
+        with _check_slots:
+            out = _check_zone_impl(sid, photo_img=img, expected_zone=n - 1, strict_zone=True)
+    except Exception:
+        app.logger.exception("Station photo check failed")
+        return _station_error("check_failed", "The check failed on the server: send the photo again", 500)
+    resp, code = out if isinstance(out, tuple) else (out, 200)
+    data = resp.get_json()
+    if code != 200:
+        return _station_error("check_failed", data.get("error", "Check failed"), code)
+    label = s["zones"][n - 1].get("label", "")
+    if not data.get("matched"):
+        hint = _unmatched_hint(data, img)
+        _keep_unmatched(s, img, n - 1, data, hint)
+        return jsonify({"zone": n, "label": label, "status": "not_matched",
+                        "verdict": hint or "The photo does not show this zone as the reference does",
+                        **_station_progress(s)})
+    row = _station_zone_row(s, n - 1)
+    d = data.get("defect") or {}
+    known = (d.get("anomaly") or {}).get("presence")
+    return jsonify({
+        "zone": n, "label": label, "status": row["status"], "verdict": row.get("verdict"),
+        "score": row.get("score"), "limit": row.get("limit"),
+        **({"known_defect": known} if known else {}),
+        **({"subzones": [{"label": z.get("label", ""), "status": z.get("status")}
+                         for z in d["subzones"]]} if d.get("subzones") else {}),
+        **_station_progress(s),
+    })
+
+
+@app.route("/api/v1/station/<sid>/finish", methods=["POST"])
+def station_finish(sid):
+    """The board is done: save it. Sent again, answers with the same record."""
+    err = _station_guard()
+    if err:
+        return err
+    s, err = _station_session(sid)
+    if err:
+        return err
+    with _save_lock(sid):
+        if not s.get("_board"):
+            if s.get("_finished") and s.get("_station_last"):
+                return jsonify({**s["_station_last"], "repeated": True})
+            return _station_error("no_board", "No board in work: send the serial photo first", 409)
+        if not s["checked"]:
+            return _station_error(
+                "no_zones", "No zone of this board was checked: send zone photos, or abort the board", 409)
+        record, rid = _save_inspection_record(s, sid)
+        v = _gate_verdict(record)
+        out = {"result_id": rid, "serial": record["serial"],
+               "overall": record["overall_status"],
+               "verdict": v["verdict"], "reason": v["reason"],
+               "problem_zones": v["problem_zones"],
+               "zones_checked": v["zones_checked"], "zones_total": v["zones_total"],
+               "timestamp": record["timestamp"],
+               "url": f"{_public_base_url()}/r/{rid}"}
+        s["checked"] = {}
+        s["_board"] = None
+        s["_finished"] = True
+        s["_station_last"] = out
+        for k in ("serial", "serial_type", "_saved_board"):
+            s.pop(k, None)
+    return jsonify(out)
+
+
+@app.route("/api/v1/station/<sid>/abort", methods=["POST"])
+def station_abort(sid):
+    """Drop the board in work: nothing is saved."""
+    err = _station_guard()
+    if err:
+        return err
+    s, err = _station_session(sid)
+    if err:
+        return err
+    with _save_lock(sid):
+        dropped = (s.get("_board") or {}).get("serial")
+        s["checked"] = {}
+        s["_board"] = None
+        s["_finished"] = False
+        for k in ("serial", "serial_type", "_saved_board"):
+            s.pop(k, None)
+    return jsonify({"status": "ok", "state": "idle", "aborted": dropped})
+
+
 _gate_script = None
 
 
@@ -2889,25 +3209,17 @@ def list_templates():
     return jsonify({"templates": templates})
 
 
-@app.route("/api/templates/<tid>", methods=["GET"])
-def load_template(tid):
-    """Загрузить активную версию рецепта → создать сессию с готовыми зонами."""
-    if not MONGO_AVAILABLE:
-        return jsonify({"error": "MongoDB unavailable"}), 503
-    q = {"id": tid}
-    q.update(_group_filter(shared=True))
-    meta = _templates_col.find_one(q, {"_id": 0})
-    if not meta or not meta.get("zones"):
-        return jsonify({"error": "Template not found"}), 404
-
+def _open_recipe_session(tid, meta):
+    """A session that inspects with the published version of a recipe.
+    Returns (sid, None) or (None, error response)."""
     ref_bytes = r2.download_bytes(recipes_mod.ref_key(tid, meta["ref_image"]))
     if not ref_bytes:
-        return jsonify({"error": "Failed to open template reference"}), 500
+        return None, (jsonify({"error": "Failed to open template reference"}), 500)
 
     ref_img = cv2.imdecode(np.frombuffer(
         ref_bytes, np.uint8), cv2.IMREAD_COLOR)
     if ref_img is None:
-        return jsonify({"error": "Failed to decode reference"}), 500
+        return None, (jsonify({"error": "Failed to decode reference"}), 500)
 
     zones = meta["zones"]
     if meta.get("anchors") and not any(z.get("anchors") for z in zones):
@@ -2940,6 +3252,26 @@ def load_template(tid):
         "_last_active": time.time(),
     }
     _precompute_anchor_crops(sid, ref_img, zones)
+    return sid, None
+
+
+@app.route("/api/templates/<tid>", methods=["GET"])
+def load_template(tid):
+    """Загрузить активную версию рецепта → создать сессию с готовыми зонами."""
+    if not MONGO_AVAILABLE:
+        return jsonify({"error": "MongoDB unavailable"}), 503
+    q = {"id": tid}
+    q.update(_group_filter(shared=True))
+    meta = _templates_col.find_one(q, {"_id": 0})
+    if not meta or not meta.get("zones"):
+        return jsonify({"error": "Template not found"}), 404
+
+    sid, err = _open_recipe_session(tid, meta)
+    if err:
+        return err
+    s_new = sessions[sid]
+    ref_img, zones, version = s_new["ref_img"], s_new["zones"], s_new["template_version"]
+    ref_bytes = s_new["ref_path"].read_bytes()
 
     zone_previews = []
     for z in zones:

@@ -1412,6 +1412,123 @@ key = apk_...
                     </div>
                 </div>
 
+                <!-- 14 -->
+                <div class="section" data-search>
+                    <div class="section-hdr" onclick="toggleSection(this)">
+                        <span class="section-num">14</span>
+                        <span class="section-title">Robot station API</span>
+                        <span class="section-arrow">&#9654;</span>
+                    </div>
+                    <div class="section-body">
+                        <p>A robot with a camera (or any program) can run inspections instead of a person with a phone.
+                            The station asks, the server answers: it loads a recipe once, then for every board sends
+                            a photo of the board's code, a photo of each zone, and says the board is done. The verdict
+                            of a zone comes back in the answer to its photo. The saved result is an ordinary one:
+                            it is in History, and the line system reads it with <code>zi_check.py</code> as any other.</p>
+                        <p><span class="kw">Key.</span> Every request carries <code>X-Auth-Key</code> with a
+                            <em>station</em> key (issued by the administrator, bound to a group). A station key runs
+                            inspections in its group and reads results; it cannot open Recipe Studio or change anything else.
+                            Photos go as form field <code>photo</code> (JPEG or PNG).</p>
+                        <p><span class="kw">The six requests</span></p>
+<pre>POST /api/v1/station/session            {"recipe": "Board-X", "station": "robot-1"}
+  ← {"session": "a1b2c3d4e5f6", "recipe": {"name": "Board-X", "version": 18, "trial": false},
+     "zones": [{"n": 1, "label": "XP1", "box": [0.12, 0.08, 0.20, 0.15]}, ...],
+     "reference_url": ".../api/v1/station/a1b2c3d4e5f6/reference.jpg"}
+
+POST /api/v1/station/{session}/board      photo=&lt;JPEG with the board's code&gt;
+  ← {"serial": "7408000027", "type": "DataMatrix", "mask_ok": true,
+     "previous": {"count": 1, "last": "pass"}}
+
+POST /api/v1/station/{session}/zone/3     photo=&lt;JPEG of zone 3&gt;
+  ← {"zone": 3, "label": "C1", "status": "ok", "score": 1.42, "limit": 2.57,
+     "verdict": "OK ...", "checked": [1, 2, 3], "remaining": [4, 5]}
+
+POST /api/v1/station/{session}/finish
+  ← {"result_id": "...", "serial": "7408000027", "overall": "ok",
+     "verdict": "pass", "reason": "ok", "zones_checked": 5, "zones_total": 5,
+     "url": ".../r/..."}
+
+GET  /api/v1/station/{session}
+  ← {"state": "board", "serial": "7408000027", "checked": [1], "remaining": [2, 3, 4, 5],
+     "zones": [{"n": 1, "label": "XP1", "status": "ok"}, ...],
+     "overall_so_far": "ok", "last_result": {...}}
+
+POST /api/v1/station/{session}/abort
+  ← {"status": "ok", "state": "idle", "aborted": "7408000027"}</pre>
+                        <p><span class="kw">Rules</span></p>
+                        <ul>
+                            <li><strong>The serial is read by the server</strong> from the photo (barcode, QR, DataMatrix).
+                                With several codes in the frame, the one that fits the recipe's serial mask is taken.</li>
+                            <li><strong>One photo, one zone.</strong> The photo is checked as the zone named in the address
+                                or not at all. Zones may come in any order; a zone sent again replaces itself.</li>
+                            <li><strong>Zone status</strong>: <code>ok</code>, <code>warn</code>, <code>defect</code>, or
+                                <code>not_matched</code> — the photo does not show this zone as the reference does, nothing
+                                was checked and the zone does not count.</li>
+                            <li><strong>Finish saves the board as it is.</strong> With zones missing it is saved too,
+                                and is not a pass (<code>reason: incomplete</code>). An OK from a trial recipe is not
+                                a pass either (<code>reason: trial</code>).</li>
+                            <li><strong>Every request is safe to repeat</strong> after a network failure: a second
+                                <code>finish</code> answers with the same record (<code>"repeated": true</code>).</li>
+                            <li><strong>State</strong> (<code>GET</code>) changes nothing; a read-only key may ask it too,
+                                so a panel can show what the station is doing.</li>
+                            <li>A session lives one hour without requests. A station that opens a session under the same
+                                name again takes over: the old session and a board in work there are dropped.</li>
+                        </ul>
+                        <p><span class="kw">Errors</span> — JSON <code>{"error": code, "message": text}</code>:</p>
+                        <table style="width:100%;border-collapse:collapse;margin:8px 0 12px;font-size:13px">
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">401</td>
+                                <td style="padding:4px 8px">Wrong or missing key.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">403 forbidden</td>
+                                <td style="padding:4px 8px">The key is not a station key.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">404 session_not_found</td>
+                                <td style="padding:4px 8px">The server restarted or the session was idle too long: open a new one and start the board again. Saved boards are not lost.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">404 recipe_not_found</td>
+                                <td style="padding:4px 8px">No published recipe with this name for this key.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">409 no_board</td>
+                                <td style="padding:4px 8px">A zone photo or finish with no board started: send the serial photo first.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">409 board_open</td>
+                                <td style="padding:4px 8px">A serial photo while the previous board is not finished: finish or abort it.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">409 no_zones</td>
+                                <td style="padding:4px 8px">Finish with no zone checked: send zone photos or abort.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">409 recipe_changed</td>
+                                <td style="padding:4px 8px">Another version of the recipe went to the line: open the session again to get its zones.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">422 code_not_found</td>
+                                <td style="padding:4px 8px">No readable code in the serial photo. The board is not started.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">422 bad_photo</td>
+                                <td style="padding:4px 8px">The file is not an image.</td>
+                            </tr>
+                        </table>
+                        <p><span class="kw">Ready-made client.</span> <code>integrations/station/zi_station.py</code>
+                            (Python 3.7+, standard library only, runs on a Raspberry Pi) wraps the six requests and
+                            handles repeats, a lost session and a changed recipe. Settings are in
+                            <code>zi_station.ini</code> next to it (<code>url</code>, <code>key</code>,
+                            <code>recipe</code>, <code>station</code>). Dry run without a robot, on photos from a folder
+                            (<code>serial.jpg</code>, <code>zone_1.jpg</code>, ...): <code>python3 zi_station.py photos/</code>.</p>
+                        <div class="note">Good samples of a recipe must be taken with the robot's own camera and light:
+                            samples from phones do not describe what the robot sees. Safety of the robot (emergency stop,
+                            guards) must never depend on this API or on the network.</div>
+                    </div>
+                </div>
+
             </div>
 
             <!-- ═══ RUSSIAN ═══ -->
@@ -2445,6 +2562,123 @@ key = apk_...
                                 <td style="padding:4px 8px">В строке параметров нет <code>{0}</code>, или сканирование было пустым.</td>
                             </tr>
                         </table>
+                    </div>
+                </div>
+
+                <!-- 14 -->
+                <div class="section" data-search>
+                    <div class="section-hdr" onclick="toggleSection(this)">
+                        <span class="section-num">14</span>
+                        <span class="section-title">API станции (робот)</span>
+                        <span class="section-arrow">&#9654;</span>
+                    </div>
+                    <div class="section-body">
+                        <p>Робот с камерой (или любая программа) может вести проверку вместо человека с телефоном.
+                            Станция спрашивает, сервер отвечает: один раз загружается рецепт, затем по каждой плате
+                            отправляется фото кода платы, фото каждой зоны и сообщение, что плата закончена. Вердикт
+                            по зоне приходит в ответе на её фото. Сохранённый результат — обычный: он есть в History,
+                            и АСУТП читает его через <code>zi_check.py</code>, как любой другой.</p>
+                        <p><span class="kw">Ключ.</span> В каждом запросе заголовок <code>X-Auth-Key</code> с ключом
+                            <em>станции</em> (выдаёт администратор, привязан к группе). Ключ станции ведёт проверки
+                            в своей группе и читает результаты; открыть Recipe Studio или что-либо изменить он не может.
+                            Фото передаётся полем формы <code>photo</code> (JPEG или PNG).</p>
+                        <p><span class="kw">Шесть запросов</span></p>
+<pre>POST /api/v1/station/session            {"recipe": "Board-X", "station": "robot-1"}
+  ← {"session": "a1b2c3d4e5f6", "recipe": {"name": "Board-X", "version": 18, "trial": false},
+     "zones": [{"n": 1, "label": "XP1", "box": [0.12, 0.08, 0.20, 0.15]}, ...],
+     "reference_url": ".../api/v1/station/a1b2c3d4e5f6/reference.jpg"}
+
+POST /api/v1/station/{session}/board      photo=&lt;JPEG with the board's code&gt;
+  ← {"serial": "7408000027", "type": "DataMatrix", "mask_ok": true,
+     "previous": {"count": 1, "last": "pass"}}
+
+POST /api/v1/station/{session}/zone/3     photo=&lt;JPEG of zone 3&gt;
+  ← {"zone": 3, "label": "C1", "status": "ok", "score": 1.42, "limit": 2.57,
+     "verdict": "OK ...", "checked": [1, 2, 3], "remaining": [4, 5]}
+
+POST /api/v1/station/{session}/finish
+  ← {"result_id": "...", "serial": "7408000027", "overall": "ok",
+     "verdict": "pass", "reason": "ok", "zones_checked": 5, "zones_total": 5,
+     "url": ".../r/..."}
+
+GET  /api/v1/station/{session}
+  ← {"state": "board", "serial": "7408000027", "checked": [1], "remaining": [2, 3, 4, 5],
+     "zones": [{"n": 1, "label": "XP1", "status": "ok"}, ...],
+     "overall_so_far": "ok", "last_result": {...}}
+
+POST /api/v1/station/{session}/abort
+  ← {"status": "ok", "state": "idle", "aborted": "7408000027"}</pre>
+                        <p><span class="kw">Правила</span></p>
+                        <ul>
+                            <li><strong>Серийный номер читает сервер</strong> по фото (штрихкод, QR, DataMatrix).
+                                Если в кадре несколько кодов, берётся тот, что подходит под маску серийника в рецепте.</li>
+                            <li><strong>Одно фото — одна зона.</strong> Фото проверяется как зона, названная в адресе,
+                                или не проверяется вовсе. Порядок зон любой; повторное фото зоны заменяет прежнее.</li>
+                            <li><strong>Статус зоны</strong>: <code>ok</code>, <code>warn</code>, <code>defect</code> или
+                                <code>not_matched</code> — на фото зона не совпала с эталоном, проверки не было,
+                                зона не засчитана.</li>
+                            <li><strong>Finish сохраняет плату как есть.</strong> Без части зон она тоже сохраняется,
+                                но годной не считается (<code>reason: incomplete</code>). OK по пробной версии рецепта
+                                тоже не «годно» (<code>reason: trial</code>).</li>
+                            <li><strong>Любой запрос можно повторить</strong> после сбоя сети: повторный
+                                <code>finish</code> вернёт ту же запись (<code>"repeated": true</code>).</li>
+                            <li><strong>Состояние</strong> (<code>GET</code>) ничего не меняет; его может запрашивать
+                                и ключ «только чтение», чтобы внешний пульт показывал, чем занята станция.</li>
+                            <li>Сессия живёт час без запросов. Станция, открывшая сессию под тем же именем ещё раз,
+                                забирает её себе: старая сессия и плата в работе сбрасываются.</li>
+                        </ul>
+                        <p><span class="kw">Ошибки</span> — JSON <code>{"error": код, "message": текст}</code>:</p>
+                        <table style="width:100%;border-collapse:collapse;margin:8px 0 12px;font-size:13px">
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">401</td>
+                                <td style="padding:4px 8px">Ключ неверный или не передан.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">403 forbidden</td>
+                                <td style="padding:4px 8px">Ключ не является ключом станции.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">404 session_not_found</td>
+                                <td style="padding:4px 8px">Сервер перезапускался или сессия долго простаивала: откройте новую и начните плату заново. Сохранённые платы не теряются.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">404 recipe_not_found</td>
+                                <td style="padding:4px 8px">Для этого ключа нет опубликованного рецепта с таким именем.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">409 no_board</td>
+                                <td style="padding:4px 8px">Фото зоны или finish без начатой платы: сначала отправьте фото серийника.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">409 board_open</td>
+                                <td style="padding:4px 8px">Фото серийника, пока прежняя плата не завершена: завершите или отмените её.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">409 no_zones</td>
+                                <td style="padding:4px 8px">Finish без единой проверенной зоны: отправьте фото зон или отмените плату.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">409 recipe_changed</td>
+                                <td style="padding:4px 8px">На линию вышла другая версия рецепта: откройте сессию заново, чтобы получить её зоны.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">422 code_not_found</td>
+                                <td style="padding:4px 8px">На фото серийника нет читаемого кода. Плата не начата.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">422 bad_photo</td>
+                                <td style="padding:4px 8px">Файл не является изображением.</td>
+                            </tr>
+                        </table>
+                        <p><span class="kw">Готовый клиент.</span> <code>integrations/station/zi_station.py</code>
+                            (Python 3.7+, только стандартная библиотека, работает на Raspberry Pi) оборачивает шесть
+                            запросов и сам обрабатывает повторы, пропавшую сессию и смену рецепта. Настройки —
+                            в <code>zi_station.ini</code> рядом с ним (<code>url</code>, <code>key</code>,
+                            <code>recipe</code>, <code>station</code>). Пробный прогон без робота, на фото из папки
+                            (<code>serial.jpg</code>, <code>zone_1.jpg</code>, ...): <code>python3 zi_station.py photos/</code>.</p>
+                        <div class="note">Хорошие образцы рецепта нужно снимать камерой и светом самого робота:
+                            образцы с телефонов не описывают то, что видит робот. Безопасность робота (аварийная
+                            остановка, ограждение) не должна зависеть от этого API и от сети.</div>
                     </div>
                 </div>
 

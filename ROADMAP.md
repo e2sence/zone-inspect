@@ -55,6 +55,13 @@ scanned serial number.
   result, ends with `EXIT WITH ERRORLEVEL==N`. Python 3.7+, no dependencies.
 - `/r/<result_id>` — a read-only page of one result.
 
+### Robot station API
+A robot with a camera (or any program) runs inspections through
+`/api/v1/station/`: load a recipe, then per board — serial photo (read on the
+server), one photo per zone with the verdict in the answer, finish; plus state
+and abort. Station keys (scope `station`) can do only this. Every request is
+safe to repeat. Client for a Raspberry Pi: `integrations/station/zi_station.py`.
+
 ### Production
 - Several stations at once: 8 web threads, at most 2 zone checks at a time.
 - Deterministic matching, cached reference features.
@@ -95,6 +102,12 @@ smaller than 48 px.
 - Zone too large or too small for what it contains.
 
 ## Later
+
+### Robot station: next steps
+Not built yet, waiting for the first robot on a bench: arm poses per zone kept
+in the recipe (a "Robot poses" step in Studio), good samples collected by the
+robot itself, a start command from the line system ("inspect this board now and
+wait for the result"), several zones from one photo.
 
 ### Backbone: EfficientNetV2-S instead of EfficientNet-B4
 Expected to be 30–40% faster on CPU. Postponed: calibration models are built
