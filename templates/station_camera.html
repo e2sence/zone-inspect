@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="robots" content="noindex">
+    <title>Zone Inspect — station camera</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { background: #0d0f14; color: #e6e8ee; font: 15px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif;
+               min-height: 100vh; padding: 14px; -webkit-user-select: none; user-select: none; }
+        h1 { font-size: 17px; font-weight: 600; }
+        .sub { color: #8a90a0; font-size: 13px; margin-bottom: 12px; }
+        .row { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px solid #222632; }
+        .row span:first-child { color: #8a90a0; }
+        .pill { display: inline-block; padding: 2px 10px; border-radius: 10px; font-weight: 600; font-size: 13px; }
+        .ok { background: #123a26; color: #5fe39a; }
+        .bad { background: #40181c; color: #ff8088; }
+        .idle { background: #2a2e3a; color: #b8bdca; }
+        video { width: 100%; max-height: 38vh; background: #000; border-radius: 8px; margin: 12px 0 4px; object-fit: contain; }
+        #last { width: 100%; border-radius: 8px; margin-top: 10px; display: none; }
+        button { width: 100%; padding: 16px; font-size: 17px; font-weight: 600; border: 0; border-radius: 10px;
+                 background: #3b82f6; color: #fff; margin: 14px 0 6px; }
+        .note { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: #3a2f12; color: #ffd27a; font-size: 13px; }
+        .hidden { display: none !important; }
+    </style>
+</head>
+
+<body>
+    <h1>Station camera</h1>
+    <div class="sub">This phone takes the pictures a station asks for. Keep this page open, the screen on and the phone on power.</div>
+
+    <div class="row"><span>Station</span><strong id="station">—</strong></div>
+    <div class="row"><span>Status</span><span id="status" class="pill idle">not started</span></div>
+    <div class="row"><span>Frame size</span><span id="size">—</span></div>
+    <div class="row"><span>Frames sent</span><span id="count">0</span></div>
+    <div class="row"><span>Last frame</span><span id="when">—</span></div>
+
+    <button id="start" onclick="start()">Start camera</button>
+    <div id="note" class="note hidden"></div>
+    <video id="video" playsinline muted autoplay></video>
+    <img id="last" alt="Last frame sent">
+
+    <script>
+        const params = new URLSearchParams(location.search);
+        const TOKEN = params.get('token') || '';
+        const WANT_W = parseInt(params.get('w')) || 1920;
+        const WANT_H = parseInt(params.get('h')) || 1080;
+        const API = `/api/mobile/${encodeURIComponent(TOKEN)}/cam`;
+        const video = document.getElementById('video');
+        let stream = null, running = false, loopId = 0, lastSeq = 0, sent = 0, wakeLock = null, dead = false;
+
+        const $ = id => document.getElementById(id);
+        function status(text, cls) { const e = $('status'); e.textContent = text; e.className = 'pill ' + cls; }
+        function note(text) { const e = $('note'); e.textContent = text || ''; e.classList.toggle('hidden', !text); }
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+        async function keepScreenOn() {
+            if (!('wakeLock' in navigator)) {
+                note('This browser cannot keep the screen on: set Auto-Lock to Never in the phone settings.');
+                return;
+            }
+            try {
+                wakeLock = await navigator.wakeLock.request('screen');
+                wakeLock.addEventListener('release', () => { wakeLock = null; });
+            } catch (e) { /* asked again when the page is visible */ }
+        }
+
+        async function openCamera() {
+            if (stream) stream.getTracks().forEach(t => t.stop());
+            stream = await navigator.mediaDevices.getUserMedia({
+                audio: false,
+                video: { facingMode: { ideal: 'environment' }, width: { ideal: WANT_W }, height: { ideal: WANT_H } }
+            });
+            video.srcObject = stream;
+            await video.play();
+            // The camera stopped on its own (call, another app): open it again
+            stream.getVideoTracks()[0].addEventListener('ended', () => { if (running) recover(); });
+            for (let i = 0; i < 40 && !video.videoWidth; i++) await sleep(50);
+            $('size').textContent = `${video.videoWidth} × ${video.videoHeight}`;
+        }
+
+        async function start() {
+            if (!TOKEN) { status('no link', 'bad'); note('Open this page from the QR code of the station.'); return; }
+            try {
+                await openCamera();
+            } catch (e) {
+                status('camera stopped', 'bad');
+                note('The camera did not start: ' + e.message + '. Allow camera access for this site and press Start again.');
+                return;
+            }
+            $('start').classList.add('hidden');
+            note('');
+            running = true;
+            keepScreenOn();
+            loop(++loopId);
+        }
+
+        async function recover() {
+            if (dead || !running) return;
+            status('camera stopped', 'bad');
+            try {
+                await openCamera();
+                keepScreenOn();
+                loop(++loopId);
+            } catch (e) {
+                // Safari wants a tap again
+                running = false;
+                $('start').classList.remove('hidden');
+                note('The camera stopped. Press Start camera.');
+            }
+        }
+
+        function cameraLive() {
+            const t = stream && stream.getVideoTracks()[0];
+            return !!t && t.readyState === 'live' && video.videoWidth > 0;
+        }
+
+        // The whole frame of the video track at its own size (not the visible, cropped part)
+        function grab() {
+            const c = document.createElement('canvas');
+            c.width = video.videoWidth; c.height = video.videoHeight;
+            c.getContext('2d').drawImage(video, 0, 0);
+            return new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
+        }
+
+        async function shoot(seq) {
+            if (seq === lastSeq) return;            // never the same number twice
+            lastSeq = seq;
+            const blob = await grab();
+            if (!blob) return;
+            const fd = new FormData();
+            fd.append('photo', blob, 'frame.jpg');
+            fd.append('w', video.videoWidth);
+            fd.append('h', video.videoHeight);
+            const r = await fetch(`${API}/${seq}`, { method: 'POST', body: fd });
+            if (!r.ok) return;                      // too late: the station asks again
+            sent++;
+            $('count').textContent = sent;
+            $('when').textContent = new Date().toLocaleTimeString();
+            const img = $('last');
+            if (img.src) URL.revokeObjectURL(img.src);
+            img.src = URL.createObjectURL(blob);
+            img.style.display = 'block';
+        }
+
+        // One request waits on the server until a frame is needed (no busy polling)
+        async function loop(id) {
+            while (running && id === loopId && !dead) {
+                if (!cameraLive()) { recover(); return; }
+                try {
+                    const ctl = new AbortController();
+                    const guard = setTimeout(() => ctl.abort(), 25000);
+                    const r = await fetch(`${API}?wait=12`, { cache: 'no-store', signal: ctl.signal });
+                    clearTimeout(guard);
+                    if (r.status === 404) {
+                        dead = true; running = false;
+                        status('link not valid', 'bad');
+                        note('This link is no longer valid. Get a new QR code from the station.');
+                        if (stream) stream.getTracks().forEach(t => t.stop());
+                        return;
+                    }
+                    if (!r.ok) throw new Error('HTTP ' + r.status);
+                    const d = await r.json();
+                    $('station').textContent = d.station || '—';
+                    status('online', 'ok');
+                    if (d.shot) await shoot(d.shot);
+                } catch (e) {
+                    status('no connection', 'bad');
+                    await sleep(1500);
+                }
+            }
+        }
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState !== 'visible' || !running || dead) return;
+            keepScreenOn();
+            if (!cameraLive()) recover();
+        });
+        if (!TOKEN) { status('no link', 'bad'); note('Open this page from the QR code of the station.'); }
+    </script>
+</body>
+
+</html>

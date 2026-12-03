@@ -61,6 +61,10 @@ A robot with a camera (or any program) runs inspections through
 server), one photo per zone with the verdict in the answer, finish; plus state
 and abort. Station keys (scope `station`) can do only this. Every request is
 safe to repeat. Client for a Raspberry Pi: `integrations/station/zi_station.py`.
+A phone can be the station's camera: it opens `/mobile/station` from a QR code
+and takes a frame whenever the station asks (`/api/v1/station/camera/...`); with
+`camera=<token>` board and zone requests take the frame from it themselves. The
+phone keeps one waiting request instead of polling. Frames are never stored.
 
 ### Production
 - Several stations at once: 8 web threads, at most 2 zone checks at a time.

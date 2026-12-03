@@ -1430,7 +1430,7 @@ key = apk_...
                         <p><span class="kw">Key.</span> Every request carries <code>X-Auth-Key</code> with a
                             <em>station</em> key (issued by the administrator, bound to a group). A station key runs
                             inspections in its group and reads results; it cannot open Recipe Studio or change anything else.
-                            Photos go as form field <code>photo</code> (JPEG or PNG).</p>
+                            Photos go as form field <code>photo</code> (JPEG or PNG) — or are taken by a phone, see below.</p>
                         <p><span class="kw">The six requests</span></p>
 <pre>POST /api/v1/station/session            {"recipe": "Board-X", "station": "robot-1"}
   ← {"session": "a1b2c3d4e5f6", "recipe": {"name": "Board-X", "version": 18, "trial": false},
@@ -1529,6 +1529,93 @@ POST /api/v1/station/{session}/abort
                             <code>zi_station.ini</code> next to it (<code>url</code>, <code>key</code>,
                             <code>recipe</code>, <code>station</code>). Dry run without a robot, on photos from a folder
                             (<code>serial.jpg</code>, <code>zone_1.jpg</code>, ...): <code>python3 zi_station.py photos/</code>.</p>
+                        <h4>Phone as the station camera</h4>
+                        <p>A station without its own camera can use a phone. The phone opens a page
+                            (<code>/mobile/station</code>, from a QR code), and from then on takes a picture every time
+                            the station asks for one. The page knows nothing about recipes or zones: what is in the frame
+                            is decided by where the robot holds the phone. Frames are not stored — a frame lives in the
+                            server's memory until the station takes it.</p>
+                        <table style="width:100%;border-collapse:collapse;margin:8px 0 12px;font-size:13px">
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">POST /camera</td>
+                                <td style="padding:4px 8px"><code>{"station": name}</code> — the link for the phone: <code>token</code>, <code>url</code>, <code>qr</code> (rows of 0/1), <code>online</code>. The same station gets the same link; <code>"new": true</code> replaces it, the old one stops working.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">GET /camera/{token}</td>
+                                <td style="padding:4px 8px">Is the phone connected, how many frames it gave, the frame size. Changes nothing.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">GET /camera/{token}/qr</td>
+                                <td style="padding:4px 8px">The link and its QR code as text, for a terminal.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">POST /camera/{token}/shot</td>
+                                <td style="padding:4px 8px">Take a frame now: answers with <code>image/jpeg</code>. <code>timeout</code> in seconds (10, at most 20).</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">POST /{session}/board, /zone/{n}</td>
+                                <td style="padding:4px 8px">With <code>camera={token}</code> and no <code>photo</code> the server takes the frame from the phone itself — the picture does not travel through the station.</td>
+                            </tr>
+                        </table>
+                        <p><span class="kw">With curl, no robot needed:</span></p>
+<pre>KEY=apk_...                                   # station key
+URL=https://your-host/api/v1/station
+
+# 1. pair the phone: the token, then the link and its QR in the terminal
+curl -sS -X POST "$URL/camera" -H "X-Auth-Key: $KEY" -d station=robot-1
+CAM=&lt;token from the answer&gt;
+curl -sS "$URL/camera/$CAM/qr" -H "X-Auth-Key: $KEY"
+#    scan the code with the phone, press "Start camera"
+curl -sS "$URL/camera/$CAM" -H "X-Auth-Key: $KEY"          # "online": true
+
+# 2. load the recipe
+curl -sS -X POST "$URL/session" -H "X-Auth-Key: $KEY" \
+  -H "Content-Type: application/json" -d '{"recipe": "Board-X", "station": "robot-1"}'
+S=&lt;session from the answer&gt;
+
+# 3. a board: point the phone, send the command — the server takes the frame
+curl -sS -X POST "$URL/$S/board"  -H "X-Auth-Key: $KEY" -d camera=$CAM
+curl -sS -X POST "$URL/$S/zone/1" -H "X-Auth-Key: $KEY" -d camera=$CAM
+curl -sS -X POST "$URL/$S/zone/2" -H "X-Auth-Key: $KEY" -d camera=$CAM
+curl -sS -X POST "$URL/$S/finish" -H "X-Auth-Key: $KEY"
+
+# a frame as a file (to look at it, or to collect samples for the recipe)
+curl -sS -X POST "$URL/camera/$CAM/shot" -H "X-Auth-Key: $KEY" -o shot.jpg</pre>
+                        <p><span class="kw">Camera errors</span></p>
+                        <table style="width:100%;border-collapse:collapse;margin:8px 0 12px;font-size:13px">
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">404 camera_not_found</td>
+                                <td style="padding:4px 8px">No such camera for this key, the link was replaced, or the camera is paired with another station than the session.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">409 camera_offline</td>
+                                <td style="padding:4px 8px">The phone is not on the camera page (locked, Safari in the background, no network). Answered at once.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">409 camera_busy</td>
+                                <td style="padding:4px 8px">Another shot is being taken with this camera.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">504 camera_timeout</td>
+                                <td style="padding:4px 8px">The phone is connected but sent no frame in time: ask again.</td>
+                            </tr>
+                        </table>
+                        <ul>
+                            <li><strong>The page must stay open and on screen</strong>, the phone on power. The page keeps
+                                the screen on; a call or a notification can still stop the camera — switch on
+                                Do Not Disturb and Guided Access.</li>
+                            <li><strong>Frame size</strong>: the frame comes from the browser's video stream, 1920×1080 by
+                                default; <code>&amp;w=…&amp;h=…</code> in the link asks for more, the phone decides what it gives.</li>
+                            <li><strong>Focus and exposure</strong> are the phone's own: let the arm stand still before a shot.</li>
+                            <li><strong>The link is a secret</strong>: whoever has it can send frames instead of the real camera.
+                                Replace it (<code>"new": true</code>) if it leaked.</li>
+                            <li><strong>Samples</strong> of the recipe must be taken the same way: <code>shot</code> into files
+                                (or <code>zi_station.py --phone-shots DIR</code>), then upload them in Recipe Studio.</li>
+                        </ul>
+                        <p>In <code>zi_station.py</code>: <code>st.camera()</code> pairs, <code>st.shot()</code> returns a JPEG,
+                            <code>st.board()</code> and <code>st.zone(n)</code> with no picture use the phone.
+                            <code>python3 zi_station.py --phone</code> walks one board by hand,
+                            <code>--phone-test</code> saves one frame to <code>shot.jpg</code>.</p>
                         <div class="note">Good samples of a recipe must be taken with the robot's own camera and light:
                             samples from phones do not describe what the robot sees. Safety of the robot (emergency stop,
                             guards) must never depend on this API or on the network.</div>
@@ -2589,7 +2676,7 @@ key = apk_...
                         <p><span class="kw">Ключ.</span> В каждом запросе заголовок <code>X-Auth-Key</code> с ключом
                             <em>станции</em> (выдаёт администратор, привязан к группе). Ключ станции ведёт проверки
                             в своей группе и читает результаты; открыть Recipe Studio или что-либо изменить он не может.
-                            Фото передаётся полем формы <code>photo</code> (JPEG или PNG).</p>
+                            Фото передаётся полем формы <code>photo</code> (JPEG или PNG) — или снимается телефоном, см. ниже.</p>
                         <p><span class="kw">Шесть запросов</span></p>
 <pre>POST /api/v1/station/session            {"recipe": "Board-X", "station": "robot-1"}
   ← {"session": "a1b2c3d4e5f6", "recipe": {"name": "Board-X", "version": 18, "trial": false},
@@ -2688,6 +2775,92 @@ POST /api/v1/station/{session}/abort
                             в <code>zi_station.ini</code> рядом с ним (<code>url</code>, <code>key</code>,
                             <code>recipe</code>, <code>station</code>). Пробный прогон без робота, на фото из папки
                             (<code>serial.jpg</code>, <code>zone_1.jpg</code>, ...): <code>python3 zi_station.py photos/</code>.</p>
+                        <h4>Телефон как камера станции</h4>
+                        <p>Станция без собственной камеры может использовать телефон. Телефон открывает страницу
+                            (<code>/mobile/station</code>, по QR-коду) и дальше снимает кадр каждый раз, когда станция
+                            его просит. Страница ничего не знает о рецептах и зонах: что в кадре, определяет положение
+                            телефона на роботе. Кадры не хранятся — кадр живёт в памяти сервера, пока его не заберёт станция.</p>
+                        <table style="width:100%;border-collapse:collapse;margin:8px 0 12px;font-size:13px">
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">POST /camera</td>
+                                <td style="padding:4px 8px"><code>{"station": имя}</code> — ссылка для телефона: <code>token</code>, <code>url</code>, <code>qr</code> (строки из 0/1), <code>online</code>. Одна станция получает одну и ту же ссылку; <code>"new": true</code> заменяет её, старая перестаёт работать.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">GET /camera/{token}</td>
+                                <td style="padding:4px 8px">На связи ли телефон, сколько кадров он отдал, размер кадра. Ничего не меняет.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">GET /camera/{token}/qr</td>
+                                <td style="padding:4px 8px">Ссылка и её QR-код текстом, для терминала.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">POST /camera/{token}/shot</td>
+                                <td style="padding:4px 8px">Снять кадр сейчас: в ответе <code>image/jpeg</code>. <code>timeout</code> в секундах (10, не больше 20).</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">POST /{session}/board, /zone/{n}</td>
+                                <td style="padding:4px 8px">С <code>camera={token}</code> и без <code>photo</code> сервер сам берёт кадр с телефона — снимок не идёт через станцию.</td>
+                            </tr>
+                        </table>
+                        <p><span class="kw">Через curl, без робота:</span></p>
+<pre>KEY=apk_...                                   # station key
+URL=https://your-host/api/v1/station
+
+# 1. pair the phone: the token, then the link and its QR in the terminal
+curl -sS -X POST "$URL/camera" -H "X-Auth-Key: $KEY" -d station=robot-1
+CAM=&lt;token from the answer&gt;
+curl -sS "$URL/camera/$CAM/qr" -H "X-Auth-Key: $KEY"
+#    scan the code with the phone, press "Start camera"
+curl -sS "$URL/camera/$CAM" -H "X-Auth-Key: $KEY"          # "online": true
+
+# 2. load the recipe
+curl -sS -X POST "$URL/session" -H "X-Auth-Key: $KEY" \
+  -H "Content-Type: application/json" -d '{"recipe": "Board-X", "station": "robot-1"}'
+S=&lt;session from the answer&gt;
+
+# 3. a board: point the phone, send the command — the server takes the frame
+curl -sS -X POST "$URL/$S/board"  -H "X-Auth-Key: $KEY" -d camera=$CAM
+curl -sS -X POST "$URL/$S/zone/1" -H "X-Auth-Key: $KEY" -d camera=$CAM
+curl -sS -X POST "$URL/$S/zone/2" -H "X-Auth-Key: $KEY" -d camera=$CAM
+curl -sS -X POST "$URL/$S/finish" -H "X-Auth-Key: $KEY"
+
+# a frame as a file (to look at it, or to collect samples for the recipe)
+curl -sS -X POST "$URL/camera/$CAM/shot" -H "X-Auth-Key: $KEY" -o shot.jpg</pre>
+                        <p><span class="kw">Ошибки камеры</span></p>
+                        <table style="width:100%;border-collapse:collapse;margin:8px 0 12px;font-size:13px">
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">404 camera_not_found</td>
+                                <td style="padding:4px 8px">Для этого ключа такой камеры нет, ссылку заменили, или камера привязана к другой станции, чем сессия.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">409 camera_offline</td>
+                                <td style="padding:4px 8px">Телефон не на странице камеры (заблокирован, Safari свёрнут, нет сети). Ответ приходит сразу.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">409 camera_busy</td>
+                                <td style="padding:4px 8px">Этой камерой уже снимается другой кадр.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">504 camera_timeout</td>
+                                <td style="padding:4px 8px">Телефон на связи, но кадр не пришёл вовремя: запросите ещё раз.</td>
+                            </tr>
+                        </table>
+                        <ul>
+                            <li><strong>Страница должна быть открыта и на экране</strong>, телефон — на питании. Страница
+                                не даёт экрану погаснуть; звонок или уведомление всё же могут остановить камеру —
+                                включите «Не беспокоить» и «Гид-доступ».</li>
+                            <li><strong>Размер кадра</strong>: кадр берётся из видеопотока браузера, по умолчанию 1920×1080;
+                                <code>&amp;w=…&amp;h=…</code> в ссылке просит больше, сколько дать — решает телефон.</li>
+                            <li><strong>Фокус и экспозиция</strong> — на усмотрение телефона: дайте руке остановиться перед кадром.</li>
+                            <li><strong>Ссылка — секрет</strong>: тот, у кого она есть, может подавать кадры вместо настоящей
+                                камеры. Если ссылка утекла, замените её (<code>"new": true</code>).</li>
+                            <li><strong>Образцы</strong> рецепта нужно снимать тем же способом: <code>shot</code> в файлы
+                                (или <code>zi_station.py --phone-shots DIR</code>), затем загрузить их в Recipe Studio.</li>
+                        </ul>
+                        <p>В <code>zi_station.py</code>: <code>st.camera()</code> — привязка, <code>st.shot()</code> возвращает JPEG,
+                            <code>st.board()</code> и <code>st.zone(n)</code> без снимка берут кадр с телефона.
+                            <code>python3 zi_station.py --phone</code> проводит одну плату вручную,
+                            <code>--phone-test</code> сохраняет один кадр в <code>shot.jpg</code>.</p>
                         <div class="note">Хорошие образцы рецепта нужно снимать камерой и светом самого робота:
                             образцы с телефонов не описывают то, что видит робот. Безопасность робота (аварийная
                             остановка, ограждение) не должна зависеть от этого API и от сети.</div>

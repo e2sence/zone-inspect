@@ -273,3 +273,91 @@ class TestStationClient:
             assert e.value.code == "no_board" and e.value.http == 409
         finally:
             srv.shutdown()
+
+
+class TestStationWithPhoneCamera:
+    """board / zone with camera=<token> and no picture: the server takes the
+    frame from the station's phone itself."""
+
+    @staticmethod
+    def _phone(flask_app, token, jpeg, n):
+        """A phone that answers n shot requests with jpeg."""
+        import threading
+
+        def run():
+            with flask_app.test_client() as c:
+                done = 0
+                while done < n:
+                    shot = c.get(f"/api/mobile/{token}/cam?wait=5").get_json().get("shot")
+                    if shot:
+                        c.post(f"/api/mobile/{token}/cam/{shot}",
+                               data={"photo": (io.BytesIO(jpeg), "f.jpg")},
+                               content_type="multipart/form-data")
+                        done += 1
+
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        return t
+
+    def test_a_board_with_no_picture_sent(self, flask_app, client, recipe, board, codes):
+        import time
+        import app as app_module
+        codes[0]["data"] = "77-ROBOT-CAM"
+        sid = _open(client, "robot-cam").get_json()["session"]
+        cam = client.post("/api/v1/station/camera", json={"station": "robot-cam"}, headers=KEY).get_json()["token"]
+        # the phone is not on its page
+        r = client.post(f"/api/v1/station/{sid}/board", data={"camera": cam}, headers=KEY)
+        assert r.status_code == 409 and r.get_json()["error"] == "camera_offline"
+        r = client.post(f"/api/v1/station/{sid}/board", headers=KEY)
+        assert r.status_code == 422 and r.get_json()["error"] == "bad_photo"
+        # a camera paired with another station is not this session's camera
+        other = client.post("/api/v1/station/camera", json={"station": "robot-else"}, headers=KEY).get_json()["token"]
+        r = client.post(f"/api/v1/station/{sid}/board", data={"camera": other}, headers=KEY)
+        assert r.status_code == 404 and r.get_json()["error"] == "camera_not_found"
+
+        phone = self._phone(flask_app, cam, shoot(board, BOTH, quality=84, brightness=6), 3)
+        for _ in range(100):
+            if client.get(f"/api/v1/station/camera/{cam}", headers=KEY).get_json()["online"]:
+                break
+            time.sleep(0.02)
+        b = client.post(f"/api/v1/station/{sid}/board", data={"camera": cam}, headers=KEY)
+        assert b.status_code == 200 and b.get_json()["serial"] == "77-ROBOT-CAM", b.get_json()
+        z1 = client.post(f"/api/v1/station/{sid}/zone/1", json={"camera": cam}, headers=KEY).get_json()
+        z2 = client.post(f"/api/v1/station/{sid}/zone/2?camera={cam}", headers=KEY).get_json()
+        assert z1["status"] == "ok" and z2["status"] == "ok" and z2["remaining"] == []
+        phone.join(10)
+        f = client.post(f"/api/v1/station/{sid}/finish", headers=KEY).get_json()
+        assert f["zones_checked"] == 2 and f["serial"] == "77-ROBOT-CAM"
+        assert app_module._station_cams[cam]["frame"] is None and app_module._station_cams[cam]["shots"] == 3
+
+    def test_the_client_with_a_phone(self, flask_app, client, recipe, board, codes):
+        import importlib.util, pathlib, threading
+        from werkzeug.serving import make_server
+        import app as app_module
+        path = pathlib.Path(app_module.__file__).parent / "integrations/station/zi_station.py"
+        spec = importlib.util.spec_from_file_location("zi_station", path)
+        zs = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(zs)
+        srv = make_server("127.0.0.1", 0, flask_app, threaded=True)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            codes[0]["data"] = "77-ROBOT-PH"
+            st = zs.Station("http://127.0.0.1:%d" % srv.server_port, KEY["X-Auth-Key"], NAME, "robot-ph")
+            c = st.camera()
+            assert c["online"] is False and "/mobile/station?token=" in c["url"]
+            assert "\u2588" in zs.qr_text(c["qr"])
+            with pytest.raises(zs.StationError) as e:
+                st.shot()
+            assert e.value.code == "camera_offline"
+            jpeg = shoot(board, BOTH, quality=84, brightness=6)
+            phone = self._phone(flask_app, st.cam, jpeg, 4)
+            lines = []
+            zs.pair_phone(st, say=lines.append)
+            assert lines[-1] == "phone connected, station robot-ph"
+            assert st.shot() == jpeg                                  # the frame itself, for the robot's program
+            r = zs.run_board(st, lambda what: None, say=lines.append)  # no pictures: the server takes them
+            phone.join(10)
+            assert r["serial"] == "77-ROBOT-PH" and r["zones_checked"] == 2
+            assert st.camera_status()["shots"] == 4
+        finally:
+            srv.shutdown()

@@ -157,7 +157,8 @@ def _read_mobile_tokens_file() -> dict:
     for t, v in raw.items():
         if isinstance(v, str):  # legacy format: token → sid
             v = {"sid": v, "ts": now}
-        if isinstance(v, dict) and (v.get("sid") or v.get("recipe")):
+        if isinstance(v, dict) and (v.get("sid") or v.get("recipe")
+                                    or v.get("mode") == "station_cam"):
             tokens[t] = v
     return tokens
 
@@ -230,6 +231,10 @@ def _cleanup_sessions():
             gc.collect()
             if _malloc_trim:
                 _malloc_trim(0)  # return freed memory to OS
+        try:
+            _cleanup_station_cams()
+        except Exception:
+            pass
         # Purge stale login attempts / lockouts
         cutoff = now - 3600
         for ip in list(_login_attempts):
@@ -2722,6 +2727,301 @@ def _station_previous(s, serial: str) -> dict:
             "last": _gate_verdict(last)["verdict"] if last else None}
 
 
+# ─── Station camera: a phone takes the station's pictures ────────────────────
+# The phone opens /mobile/station?token=…, keeps one request waiting on the
+# server ("need a frame?") and answers it with a JPEG when a station asks for
+# a shot. The page knows nothing of recipes or zones. Frames live in memory
+# only, until the station takes them: never on disk, never in R2.
+CAM_ONLINE_GAP = 3.0           # seconds without the phone asking → offline
+CAM_WAIT_MAX = 15.0            # the phone's waiting request is answered at least this often
+CAM_SHOT_DEFAULT, CAM_SHOT_MAX = 10.0, 20.0
+CAM_FRAME_KEEP = 30.0          # a frame nobody took is dropped after this
+_station_cams: dict[str, dict] = {}
+_station_cams_lock = threading.Lock()
+
+
+class _CamError(Exception):
+    def __init__(self, code, message, http):
+        Exception.__init__(self, message)
+        self.code, self.message, self.http = code, message, http
+
+    def response(self):
+        return _station_error(self.code, self.message, self.http)
+
+
+def _cam_entry(token: str):
+    """The token's record when it is a station camera, else None."""
+    e = _mobile_tokens.get(token)
+    return e if e and e.get("mode") == "station_cam" else None
+
+
+def _cam_state(token: str) -> dict:
+    with _station_cams_lock:
+        st = _station_cams.get(token)
+        if st is None:
+            st = _station_cams[token] = {
+                "want": 0, "have": 0, "frame": None, "frame_at": 0.0, "seen": 0.0,
+                "waiting": 0, "busy": False, "shots": 0, "last_shot": None, "size": None,
+                "cond": threading.Condition()}
+        return st
+
+
+def _cam_online(st: dict) -> bool:
+    return st["waiting"] > 0 or time.time() - st["seen"] < CAM_ONLINE_GAP
+
+
+def _cam_for_key(token: str):
+    """(entry, state) of a camera the request's key may use, or raises."""
+    e = _cam_entry(token)
+    grp = getattr(request, "auth_group", None)
+    if not e or (grp is not None and (e.get("group") or "") != grp):
+        raise _CamError("camera_not_found",
+                        "No such station camera for this key: pair the phone again", 404)
+    return e, _cam_state(token)
+
+
+def _camera_frame(token: str, timeout: float = CAM_SHOT_DEFAULT):
+    """Ask the phone for a frame and wait for it: (jpeg bytes, seq). The one
+    place a frame is taken — the shot request and board/zone with camera=."""
+    e, st = _cam_for_key(token)
+    cond = st["cond"]
+    with cond:
+        if not _cam_online(st):
+            raise _CamError("camera_offline",
+                            "The phone is not connected: open the camera page on it "
+                            "(screen on, Safari in front)", 409)
+        if st["busy"]:
+            raise _CamError("camera_busy", "Another shot is being taken with this camera", 409)
+        st["busy"] = True
+        st["want"] += 1
+        seq = st["want"]
+        st["frame"] = None
+        cond.notify_all()                    # wake the phone's waiting request
+        deadline = time.time() + timeout
+        try:
+            while st["have"] < seq:
+                left = deadline - time.time()
+                if left <= 0:
+                    break
+                cond.wait(left)
+            frame = st["frame"] if st["have"] == seq else None
+            st["frame"] = None
+            st["have"] = seq                 # a late frame of this number is refused
+        finally:
+            st["busy"] = False
+    if frame is None:
+        raise _CamError("camera_timeout",
+                        "The phone is connected but sent no frame in time", 504)
+    from datetime import datetime, timezone, timedelta
+    st["shots"] += 1
+    st["last_shot"] = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%dT%H:%M:%S")
+    if time.time() - e.get("ts", 0) > 3600:  # a working station keeps its link alive
+        with _MOBILE_TOKENS_LOCK:
+            e["ts"] = time.time()
+            _persist_mobile_tokens()
+    return frame, seq
+
+
+def _cam_qr(url: str) -> list:
+    qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, border=2)
+    qr.add_data(url)
+    qr.make(fit=True)
+    return ["".join("1" if c else "0" for c in row) for row in qr.get_matrix()]
+
+
+def _cam_qr_text(rows: list) -> str:
+    """The QR for a terminal: two matrix rows per line of half blocks, dark
+    modules drawn light (terminals are mostly dark; phones read both)."""
+    if len(rows) % 2:
+        rows = rows + ["0" * len(rows[0])]
+    glyph = {("0", "0"): "█", ("0", "1"): "▀", ("1", "0"): "▄", ("1", "1"): " "}
+    return "\n".join("".join(glyph[(a, b)] for a, b in zip(rows[i], rows[i + 1]))
+                     for i in range(0, len(rows), 2))
+
+
+def _cam_public(token: str, e: dict, st: dict) -> dict:
+    url = f"{_public_base_url()}/mobile/station?token={token}"
+    return {"token": token, "station": e.get("station", ""), "url": url,
+            "online": _cam_online(st), "shots": st["shots"], "last_shot": st["last_shot"],
+            "frame_size": st["size"]}
+
+
+@app.route("/api/v1/station/camera", methods=["POST"])
+def station_camera_pair():
+    """Link for the phone that is this station's camera:
+    {"station": name, "new": true to replace the link}."""
+    err = _station_guard()
+    if err:
+        return err
+    body = request.get_json(silent=True) or {}
+    station = " ".join(str(body.get("station") or request.form.get("station") or "").split())[:40]
+    if not station:
+        return _station_error("bad_request", "station (the name of the station) is required", 400)
+    grp = getattr(request, "auth_group", "") or ""
+    new = body.get("new") in (True, 1, "1", "true") or request.form.get("new") in ("1", "true")
+    with _MOBILE_TOKENS_LOCK:
+        token = next((t for t, v in _mobile_tokens.items()
+                      if v.get("mode") == "station_cam" and v.get("station") == station
+                      and (v.get("group") or "") == grp), None)
+        if token and new:
+            del _mobile_tokens[token]
+            with _station_cams_lock:
+                old = _station_cams.pop(token, None)
+            if old:
+                with old["cond"]:
+                    old["cond"].notify_all()
+            token = None
+        if not token:
+            token = secrets.token_urlsafe(16)
+        _mobile_tokens[token] = {"sid": None, "mode": "station_cam", "station": station,
+                                 "group": grp, "ts": time.time()}
+        _persist_mobile_tokens()
+    e = _mobile_tokens[token]
+    out = _cam_public(token, e, _cam_state(token))
+    out["qr"] = _cam_qr(out["url"])
+    return jsonify(out)
+
+
+@app.route("/api/v1/station/camera/<token>", methods=["GET"])
+def station_camera_status(token):
+    """Is the phone connected, how many frames it gave. Changes nothing."""
+    try:
+        e, st = _cam_for_key(token)
+    except _CamError as ex:
+        return ex.response()
+    return jsonify(_cam_public(token, e, st))
+
+
+@app.route("/api/v1/station/camera/<token>/qr", methods=["GET"])
+def station_camera_qr(token):
+    """The phone link and its QR as text, for a terminal (curl)."""
+    try:
+        e, st = _cam_for_key(token)
+    except _CamError as ex:
+        return ex.response()
+    url = _cam_public(token, e, st)["url"]
+    return Response(f"{_cam_qr_text(_cam_qr(url))}\n{url}\n", mimetype="text/plain; charset=utf-8")
+
+
+@app.route("/api/v1/station/camera/<token>/shot", methods=["POST"])
+def station_camera_shot(token):
+    """Take a frame with the phone and answer with it (image/jpeg)."""
+    err = _station_guard()
+    if err:
+        return err
+    timeout = request.values.get("timeout", type=float) or CAM_SHOT_DEFAULT
+    try:
+        frame, seq = _camera_frame(token, max(0.05, min(timeout, CAM_SHOT_MAX)))
+    except _CamError as ex:
+        return ex.response()
+    return Response(frame, mimetype="image/jpeg", headers={"X-Shot-Seq": str(seq)})
+
+
+@app.route("/mobile/station")
+def station_camera_page():
+    resp = make_response(render_template("station_camera.html"))
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/mobile/<token>/cam", methods=["GET"])
+def station_camera_poll(token):
+    """The phone asks whether a frame is needed. With wait=N the answer is
+    held up to N seconds until one is — no busy polling."""
+    e = _cam_entry(token)
+    if not e:
+        return jsonify({"error": "Invalid link"}), 404
+    st = _cam_state(token)
+    wait = max(0.0, min(request.args.get("wait", default=0.0, type=float), CAM_WAIT_MAX))
+    cond = st["cond"]
+    with cond:
+        st["seen"] = time.time()
+        if st["frame"] is not None and time.time() - st["frame_at"] > CAM_FRAME_KEEP:
+            st["frame"] = None
+        st["waiting"] += 1
+        try:
+            deadline = time.time() + wait
+            while st["want"] <= st["have"] and _mobile_tokens.get(token) is e:
+                left = deadline - time.time()
+                if left <= 0:
+                    break
+                cond.wait(left)
+        finally:
+            st["waiting"] -= 1
+            st["seen"] = time.time()
+        shot = st["want"] if st["want"] > st["have"] else 0
+    if _mobile_tokens.get(token) is not e:          # the link was replaced meanwhile
+        return jsonify({"error": "Invalid link"}), 404
+    return jsonify({"station": e.get("station", ""), "shot": shot})
+
+
+@app.route("/api/mobile/<token>/cam/<int:seq>", methods=["POST"])
+def station_camera_frame(token, seq):
+    """The phone's frame for shot number seq."""
+    e = _cam_entry(token)
+    if not e:
+        return jsonify({"error": "Invalid link"}), 404
+    st = _cam_state(token)
+    file = request.files.get("photo")
+    data = file.read() if file else b""
+    if data[:2] != b"\xff\xd8":
+        return jsonify({"error": "A JPEG in field 'photo' is expected"}), 400
+    cond = st["cond"]
+    with cond:
+        st["seen"] = time.time()
+        if seq != st["want"] or st["have"] >= st["want"]:
+            return jsonify({"error": "This frame is not expected (too late, or sent twice)"}), 409
+        st["frame"], st["frame_at"], st["have"] = data, time.time(), seq
+        w, h = request.form.get("w", type=int), request.form.get("h", type=int)
+        if w and h:
+            st["size"] = [w, h]
+        cond.notify_all()
+    return jsonify({"status": "ok", "shot": seq})
+
+
+def _cleanup_station_cams():
+    """Frames nobody took, and the state of links that are gone."""
+    now = time.time()
+    with _station_cams_lock:
+        items = list(_station_cams.items())
+    for token, st in items:
+        with st["cond"]:
+            if st["frame"] is not None and now - st["frame_at"] > CAM_FRAME_KEEP:
+                st["frame"] = None
+        if _cam_entry(token) is None and not st["busy"] and st["waiting"] == 0:
+            with _station_cams_lock:
+                _station_cams.pop(token, None)
+
+
+def _station_photo(s):
+    """The picture of a board/zone request: the uploaded 'photo', or — with
+    camera=<token> and no file — a frame taken with the station's phone now.
+    Returns (image, None) or (None, error response)."""
+    file = request.files.get("photo")
+    if file:
+        raw = file.read()
+    else:
+        cam = request.values.get("camera") or (request.get_json(silent=True) or {}).get("camera")
+        if not cam:
+            return None, _station_error(
+                "bad_photo", "Send the picture in field 'photo', or camera=<token> "
+                "to take it with the station's phone", 422)
+        try:
+            e, _ = _cam_for_key(cam)
+            if e.get("station") != s.get("station"):
+                raise _CamError("camera_not_found",
+                                f"This camera is paired with station {e.get('station')}, "
+                                f"the session belongs to {s.get('station')}", 404)
+            timeout = request.values.get("timeout", type=float) or CAM_SHOT_DEFAULT
+            raw, _ = _camera_frame(cam, max(0.05, min(timeout, CAM_SHOT_MAX)))
+        except _CamError as ex:
+            return None, ex.response()
+    img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR) if raw else None
+    if img is None:
+        return None, _station_error("bad_photo", "Field 'photo' must be an image (JPEG or PNG)", 422)
+    return img, None
+
+
 @app.route("/api/v1/station/session", methods=["POST"])
 def station_open():
     """Load a recipe: {"recipe": name | "recipe_id": id, "station": name}."""
@@ -2829,10 +3129,9 @@ def station_board(sid):
     if not live or live_v != s["template_version"]:
         return _station_error(
             "recipe_changed", "Another version of the recipe is on the line now: open the session again", 409)
-    file = request.files.get("photo")
-    img = cv2.imdecode(np.frombuffer(file.read(), np.uint8), cv2.IMREAD_COLOR) if file else None
-    if img is None:
-        return _station_error("bad_photo", "Field 'photo' must be an image (JPEG or PNG)", 422)
+    img, err = _station_photo(s)
+    if err:
+        return err
     codes = [c for c in detect_codes(img, quick=False) if c.get("data")]
     if not codes:
         return _station_error("code_not_found",
@@ -2871,10 +3170,9 @@ def station_zone(sid, n):
         return _station_error("no_board", "No board in work: send the serial photo first", 409)
     if not 1 <= n <= len(s["zones"]):
         return _station_error("zone_not_found", f"The recipe has zones 1..{len(s['zones'])}", 404)
-    file = request.files.get("photo")
-    img = cv2.imdecode(np.frombuffer(file.read(), np.uint8), cv2.IMREAD_COLOR) if file else None
-    if img is None:
-        return _station_error("bad_photo", "Field 'photo' must be an image (JPEG or PNG)", 422)
+    img, err = _station_photo(s)
+    if err:
+        return err
     ref_h, ref_w = s["ref_img"].shape[:2]
     h, w = img.shape[:2]
     max_dim = max(ref_h, ref_w) * 2
@@ -4652,7 +4950,7 @@ def generate_mobile_qr(sid):
         if existing:
             token = existing
         elif isinstance(prev, str) and prev in _mobile_tokens and (
-                _mobile_tokens[prev].get("mode") != "samples") and (
+                _mobile_tokens[prev].get("mode") not in ("samples", "station_cam")) and (
                 _mobile_tokens[prev].get("sid") not in sessions
                 or sessions[_mobile_tokens[prev]["sid"]].get("operator")
                 == sessions[sid].get("operator")):
