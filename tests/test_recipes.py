@@ -244,6 +244,32 @@ class TestRecipeLifecycle:
         r = authed_client.post(f"/api/recipes/{tid}/publish", json={"force": True})
         assert r.status_code == 200
 
+    def test_a_subzone_that_raises_the_status_is_named_in_the_verdict(self, mongo, nn, authed_client,
+                                                                      board, monkeypatch):
+        """The zone was OK, subzone S1 gave a warning: the text used to read
+        'OK ✅ … (subzone: S1)' under a warning status."""
+        import calibration
+        tid = _ready_recipe(authed_client, board)
+        assert authed_client.post(f"/api/recipes/{tid}/publish").status_code == 200
+        real = calibration.ZoneModel.inspect
+
+        def inspect(self, *a, **k):
+            res = real(self, *a, **k)
+            if res:
+                res["status"] = "ok"
+                res.pop("presence", None)
+                for sz in res["subzones"]:
+                    sz["status"] = "warn"
+            return res
+
+        monkeypatch.setattr(calibration.ZoneModel, "inspect", inspect)
+        sid = authed_client.get(f"/api/templates/{tid}").get_json()["session_id"]
+        r = authed_client.post(f"/api/session/{sid}/check",
+                               data={"photo": (io.BytesIO(shoot(board, ZONE)), "p.jpg")},
+                               content_type="multipart/form-data").get_json()
+        assert r["defect"]["status"] == "warn"
+        assert r["defect"]["verdict"] == "Warning ⚠️ — subzone S1: unusual area, check it"
+
     def test_full_flow_publish_inspect_version(self, mongo, nn, authed_client, board):
         tid = _ready_recipe(authed_client, board)
         d = authed_client.get(f"/api/recipes/{tid}/draft").get_json()

@@ -698,8 +698,10 @@
                         <p>A recipe without a group is shared: operators of every group can inspect with it. Only
                             admins edit shared recipes in Studio.</p>
                         <h4>Barcode mask</h4>
-                        <p>A prefix (e.g. "7334") that validates scanned serial numbers. If the scanned code does not
-                            start with it, a "Mask mismatch" warning appears during inspection.</p>
+                        <p>A prefix (e.g. "7334") that serial numbers of this product start with. A board whose code
+                            does not start with it is not accepted — on the phone, on the computer and from a robot
+                            station: it is another product, or the wrong recipe is open. When several codes are in
+                            the frame, the one that fits the mask is the serial. A recipe without a mask accepts any code.</p>
                     </div>
                 </div>
 
@@ -1436,7 +1438,7 @@ key = apk_...
      "reference_url": ".../api/v1/station/a1b2c3d4e5f6/reference.jpg"}
 
 POST /api/v1/station/{session}/board      photo=&lt;JPEG with the board's code&gt;
-  ← {"serial": "7408000027", "type": "DataMatrix", "mask_ok": true,
+  ← {"serial": "7408000027", "type": "DataMatrix",
      "previous": {"count": 1, "last": "pass"}}
 
 POST /api/v1/station/{session}/zone/3     photo=&lt;JPEG of zone 3&gt;
@@ -1458,7 +1460,7 @@ POST /api/v1/station/{session}/abort
                         <p><span class="kw">Rules</span></p>
                         <ul>
                             <li><strong>The serial is read by the server</strong> from the photo (barcode, QR, DataMatrix).
-                                With several codes in the frame, the one that fits the recipe's serial mask is taken.</li>
+                                With several codes in the frame, the one that fits the recipe's serial mask is taken; when none fits, the board is refused (<code>wrong_board</code>).</li>
                             <li><strong>One photo, one zone.</strong> The photo is checked as the zone named in the address
                                 or not at all. Zones may come in any order; a zone sent again replaces itself.</li>
                             <li><strong>Zone status</strong>: <code>ok</code>, <code>warn</code>, <code>defect</code>, or
@@ -1511,6 +1513,10 @@ POST /api/v1/station/{session}/abort
                             <tr style="border-bottom:1px solid var(--border)">
                                 <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">422 code_not_found</td>
                                 <td style="padding:4px 8px">No readable code in the serial photo. The board is not started.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">422 wrong_board</td>
+                                <td style="padding:4px 8px">The code was read but does not start with the recipe's serial mask: another product on the station, or the wrong recipe. The board is not started; <code>all_codes</code> lists what was read.</td>
                             </tr>
                             <tr style="border-bottom:1px solid var(--border)">
                                 <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">422 bad_photo</td>
@@ -1847,8 +1853,10 @@ POST /api/v1/station/{session}/abort
                         <p>Рецепт без группы — общий: по нему могут проверять операторы всех групп. Править общие
                             рецепты в Studio может только админ.</p>
                         <h4>Маска штрихкода</h4>
-                        <p>Префикс (например «7334»), по которому проверяются серийные номера. Если код не начинается с
-                            маски, при инспекции появляется предупреждение «Mask mismatch».</p>
+                        <p>Префикс (например «7334»), с которого начинаются серийные номера этого изделия. Плата, код
+                            которой с него не начинается, не принимается — с телефона, с компьютера и со станции-робота:
+                            это другое изделие или открыт не тот рецепт. Если в кадре несколько кодов, серийником
+                            считается тот, что подходит под маску. Рецепт без маски принимает любой код.</p>
                     </div>
                 </div>
 
@@ -2589,7 +2597,7 @@ key = apk_...
      "reference_url": ".../api/v1/station/a1b2c3d4e5f6/reference.jpg"}
 
 POST /api/v1/station/{session}/board      photo=&lt;JPEG with the board's code&gt;
-  ← {"serial": "7408000027", "type": "DataMatrix", "mask_ok": true,
+  ← {"serial": "7408000027", "type": "DataMatrix",
      "previous": {"count": 1, "last": "pass"}}
 
 POST /api/v1/station/{session}/zone/3     photo=&lt;JPEG of zone 3&gt;
@@ -2611,7 +2619,7 @@ POST /api/v1/station/{session}/abort
                         <p><span class="kw">Правила</span></p>
                         <ul>
                             <li><strong>Серийный номер читает сервер</strong> по фото (штрихкод, QR, DataMatrix).
-                                Если в кадре несколько кодов, берётся тот, что подходит под маску серийника в рецепте.</li>
+                                Если в кадре несколько кодов, берётся тот, что подходит под маску серийника в рецепте; если не подходит ни один, плата не принимается (<code>wrong_board</code>).</li>
                             <li><strong>Одно фото — одна зона.</strong> Фото проверяется как зона, названная в адресе,
                                 или не проверяется вовсе. Порядок зон любой; повторное фото зоны заменяет прежнее.</li>
                             <li><strong>Статус зоны</strong>: <code>ok</code>, <code>warn</code>, <code>defect</code> или
@@ -2664,6 +2672,10 @@ POST /api/v1/station/{session}/abort
                             <tr style="border-bottom:1px solid var(--border)">
                                 <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">422 code_not_found</td>
                                 <td style="padding:4px 8px">На фото серийника нет читаемого кода. Плата не начата.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">422 wrong_board</td>
+                                <td style="padding:4px 8px">Код прочитан, но не начинается с маски серийника из рецепта: на станции другое изделие или выбран не тот рецепт. Плата не начата; в <code>all_codes</code> — что было прочитано.</td>
                             </tr>
                             <tr style="border-bottom:1px solid var(--border)">
                                 <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">422 bad_photo</td>

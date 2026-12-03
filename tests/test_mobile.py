@@ -84,6 +84,39 @@ class TestMobileSerial:
         assert authed_client.get(f"/api/session/{sid}/mobile_photos").get_json()["serial"] == "7334001122"
 
 
+    def test_a_board_of_another_product_is_not_started(self, client, authed_client, session_with_zones,
+                                                       test_image_bytes, monkeypatch):
+        """The recipe's serial mask: a code that does not start with it is refused
+        on the phone (read there or on the server) and on the computer."""
+        import app as app_module
+        sid, _ = session_with_zones
+        s = app_module.sessions[sid]
+        s["barcode_mask"] = "7408"
+        token = authed_client.post(f"/api/session/{sid}/mobile_qr").get_json()["token"]
+        r = client.post(f"/api/mobile/{token}/serial", data={"code": "7164001352", "code_type": "DataMatrix"})
+        assert r.status_code == 422 and r.get_json()["wrong_board"] is True
+        assert "7164001352" in r.get_json()["error"] and "7408" in r.get_json()["error"]
+        assert "serial" not in s
+
+        found = [{"type": "QRCode", "data": "LOT-5"}, {"type": "DataMatrix", "data": "7164001352"}]
+        monkeypatch.setattr(app_module, "detect_codes", lambda img, **k: list(found))
+        photo = lambda: {"data": {"photo": (io.BytesIO(test_image_bytes), "s.jpg")},
+                         "content_type": "multipart/form-data"}
+        for url, c in ((f"/api/mobile/{token}/serial", client), (f"/api/session/{sid}/serial", authed_client)):
+            r = c.post(url, **photo())
+            assert r.status_code == 422 and r.get_json()["wrong_board"] is True, url
+            assert len(r.get_json()["all_codes"]) == 2 and "serial" not in s
+        # the code that fits the mask is the serial, whatever else is in the frame
+        found.append({"type": "DataMatrix", "data": "7408000027"})
+        for url, c in ((f"/api/mobile/{token}/serial", client), (f"/api/session/{sid}/serial", authed_client)):
+            s.pop("serial", None)
+            assert c.post(url, **photo()).get_json()["serial"] == "7408000027"
+        assert client.post(f"/api/mobile/{token}/serial", data={"code": "7408000028"}).get_json()["serial"] == "7408000028"
+        # no mask in the recipe: any code, as before
+        s["barcode_mask"] = ""
+        assert client.post(f"/api/mobile/{token}/serial", data={"code": "ANY-1"}).get_json()["serial"] == "ANY-1"
+
+
 class TestMobilePhotosPolling:
     def test_desktop_polls_photos(self, authed_client, session_with_zones):
         sid, _ = session_with_zones

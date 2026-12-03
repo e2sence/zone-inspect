@@ -74,7 +74,7 @@ class TestStationCycle:
         assert st["last_result"] is None
 
         b = client.post(f"/api/v1/station/{sid}/board", headers=KEY, **_photo(shoot(board, BOTH))).get_json()
-        assert b["serial"] == "77-ROBOT-1" and b["mask_ok"] is True
+        assert b["serial"] == "77-ROBOT-1" and "mask_ok" not in b
         assert b["previous"] == {"count": 0, "last": None} and b["remaining"] == [1, 2]
 
         z = client.post(f"/api/v1/station/{sid}/zone/2", headers=KEY, **_photo(shoot(board, BOTH, quality=84, brightness=6)))
@@ -90,6 +90,7 @@ class TestStationCycle:
         z = client.post(f"/api/v1/station/{sid}/zone/1", headers=KEY,
                         **_photo(shoot(board, BOTH, defect=True, quality=87))).get_json()
         assert z["zone"] == 1 and z["status"] in ("warn", "defect") and z["remaining"] == []
+        assert z["verdict"].startswith(("Warning", "Defect"))
 
         f = client.post(f"/api/v1/station/{sid}/finish", headers=KEY)
         assert f.status_code == 200, f.get_json()
@@ -174,9 +175,12 @@ class TestStationRules:
         b = client.post(f"/api/v1/station/{sid}/board", headers=KEY, **_photo(shoot(board, BOTH))).get_json()
         assert b["serial"] == "77-B" and len(b["all_codes"]) == 2
         client.post(f"/api/v1/station/{sid}/abort", headers=KEY)
+        # another product: the board is not started
         codes[:] = [{"type": "QRCode", "data": "LOT-5"}]
-        b = client.post(f"/api/v1/station/{sid}/board", headers=KEY, **_photo(shoot(board, BOTH))).get_json()
-        assert b["serial"] == "LOT-5" and b["mask_ok"] is False
+        b = client.post(f"/api/v1/station/{sid}/board", headers=KEY, **_photo(shoot(board, BOTH)))
+        assert b.status_code == 422 and b.get_json()["error"] == "wrong_board"
+        assert "LOT-5" in b.get_json()["message"] and b.get_json()["all_codes"][0]["data"] == "LOT-5"
+        assert client.get(f"/api/v1/station/{sid}", headers=KEY).get_json()["state"] == "idle"
 
     def test_session_gone_and_reopened(self, client, recipe, board, codes):
         import app as app_module

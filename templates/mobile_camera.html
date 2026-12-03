@@ -803,6 +803,8 @@
                 const d = await r.json();
                 if (!d.error && d.serial) {
                     onBarcodeFound(d.serial, d.type);
+                } else if (d.wrong_board) {
+                    showWrongBoard(d.error);
                 }
             } catch (e) { /* ignore, retry next frame */ }
             scanBusy = false;
@@ -878,6 +880,12 @@
                         setTimeout(() => switchMode('zone'), 300);
                         return;
                     }
+                    if (d.wrong_board) {
+                        // Another product: say so and keep scanning (the next board may be right)
+                        showWrongBoard(d.error);
+                        setTimeout(() => { reticle.classList.remove('found'); startScan(); }, 2500);
+                        return;
+                    }
                 } catch (e) { /* retry below */ }
                 // Couldn't verify — restart scanning
                 resultDiv.innerHTML = `<div class="result-box result-err">❌ Could not verify. Retrying...</div>`;
@@ -891,6 +899,16 @@
             resultDiv.classList.remove('hidden');
             hasSerial = true;
             setTimeout(() => switchMode('zone'), 300);
+        }
+
+        // The code was read, but it is not a serial of this recipe: the board is not started
+        function showWrongBoard(message) {
+            const resultDiv = document.getElementById('serial-result-mobile');
+            const box = document.createElement('div');
+            box.className = 'result-box result-err';
+            box.textContent = '❌ ' + message;
+            resultDiv.replaceChildren(box);
+            resultDiv.classList.remove('hidden');
         }
 
         // ═══════════════════════════════════════════════════════════

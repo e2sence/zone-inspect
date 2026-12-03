@@ -1110,6 +1110,28 @@ def set_zones(sid):
     return jsonify({"status": "ok", "count": len(zones), "previews": zone_previews})
 
 
+def _serial_of_recipe(s: dict, codes: list):
+    """Which of the codes read is this board's serial: (code, None), or
+    (None, message) when the recipe has a serial mask and no code starts with
+    it — another product, or the wrong recipe; such a board is not started
+    (owner's decision, 2026-12-03: a robot run took a board of another
+    product through the recipe). Without a mask: the first code with data."""
+    mask = (s.get("barcode_mask") or "").strip()
+    if not mask:
+        return next((c for c in codes if c["data"]), codes[0]), None
+    best = next((c for c in codes if (c["data"] or "").startswith(mask)), None)
+    if best:
+        return best, None
+    read = next((c["data"] for c in codes if c["data"]), "") or "unreadable"
+    return None, (f"The code read ({read}) does not start with {mask}, as serials of "
+                  "this recipe do: another board, or the wrong recipe")
+
+
+def _wrong_board(message: str, codes: list):
+    return jsonify({"error": message, "wrong_board": True,
+                    "all_codes": [{"type": c["type"], "data": c["data"]} for c in codes]}), 422
+
+
 @app.route("/api/session/<sid>/serial", methods=["POST"])
 def set_serial(sid):
     """Загрузить фото серийного номера — распознать штрих-код/QR."""
@@ -1129,8 +1151,9 @@ def set_serial(sid):
     if not codes:
         return jsonify({"error": "Code not found. Try photographing closer or sharper."}), 422
 
-    # Pick the first code with non-empty data, fallback to first
-    best = next((c for c in codes if c["data"]), codes[0])
+    best, wrong = _serial_of_recipe(sessions[sid], codes)
+    if wrong:
+        return _wrong_board(wrong, codes)
     serial = best["data"] or "unrecognized"
     sessions[sid]["serial"] = serial
     sessions[sid]["serial_type"] = best["type"]
@@ -1373,7 +1396,12 @@ def _check_zone_calibrated(s: dict, photo, from_mobile: bool, photo_path,
         for sr in sub_results:
             if rank[sr["status"]] > rank[status]:
                 status = sr["status"]
-                verdict = f"{verdict} (subzone: {sr['label']})"
+        if status != res["status"]:
+            # The zone as a whole is fine, a subzone is not: say what the status
+            # says. (It used to read "OK ✅ … (subzone: S1)" under a warning.)
+            names = ", ".join(sr["label"] for sr in sub_results if sr["status"] == status)
+            verdict = {"warn": f"Warning ⚠️ — subzone {names}: unusual area, check it",
+                       "defect": f"Defect ❌ — subzone {names}: outside the normal variation"}[status]
         if off_angle and status != "ok":
             verdict += (f" · photo taken from an unusual angle ({view_dev:.0f}° from the recipe's samples)"
                         " — retake it the usual way")
@@ -2809,8 +2837,11 @@ def station_board(sid):
     if not codes:
         return _station_error("code_not_found",
                               "No readable code in the photo: closer, sharper, less glare", 422)
-    mask = s.get("barcode_mask") or ""
-    best = next((c for c in codes if mask and c["data"].startswith(mask)), codes[0])
+    best, wrong = _serial_of_recipe(s, codes)
+    if wrong:
+        return jsonify({
+            "error": "wrong_board", "message": wrong,
+            "all_codes": [{"type": c["type"], "data": c["data"]} for c in codes]}), 422
     from datetime import datetime, timezone, timedelta
     s["serial"], s["serial_type"] = best["data"], best["type"]
     s["checked"] = {}
@@ -2820,7 +2851,6 @@ def station_board(sid):
                    "started": datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%dT%H:%M:%S")}
     return jsonify({
         "serial": best["data"], "type": best["type"],
-        "mask_ok": best["data"].startswith(mask) if mask else None,
         "all_codes": [{"type": c["type"], "data": c["data"]} for c in codes],
         "previous": _station_previous(s, best["data"]),
         **_station_progress(s),
@@ -4812,6 +4842,10 @@ def mobile_serial(token):
         if len(code) > 200:
             return jsonify({"error": "Code too long"}), 400
         code_type = (request.form.get("code_type") or "barcode").strip()[:40]
+        typed = [{"type": code_type, "data": code}]
+        _, wrong = _serial_of_recipe(sessions[sid], typed)
+        if wrong:
+            return _wrong_board(wrong, typed)
         sessions[sid]["serial"] = code
         sessions[sid]["serial_type"] = code_type
         sessions[sid].pop("_saved_board", None)
@@ -4830,7 +4864,9 @@ def mobile_serial(token):
     if not codes:
         return jsonify({"error": "Code not found. Try closer or sharper."}), 422
 
-    best = next((c for c in codes if c["data"]), codes[0])
+    best, wrong = _serial_of_recipe(sessions[sid], codes)
+    if wrong:
+        return _wrong_board(wrong, codes)
     serial = best["data"] or "unrecognized"
     sessions[sid]["serial"] = serial
     sessions[sid]["serial_type"] = best["type"]
