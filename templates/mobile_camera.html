@@ -357,6 +357,39 @@
             font-size: 11px;
         }
 
+        /* The zone name is a list: tap it to jump to any zone */
+        .zone-nav-label {
+            position: relative;
+            padding: 6px 10px;
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            background: var(--surface);
+        }
+
+        .zone-nav-caret {
+            margin-left: 6px;
+            opacity: .7;
+        }
+
+        .zone-nav-label select {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            opacity: 0;
+            font-size: 16px;        /* iOS zooms the page on smaller selects */
+        }
+
+        .zone-nav-label .zone-warn {
+            color: var(--warn, #e3b341);
+            font-size: 11px;
+        }
+
+        .zone-nav-label .zone-defect {
+            color: var(--danger, #f85149);
+            font-size: 11px;
+        }
+
         .hidden {
             display: none !important
         }
@@ -434,7 +467,10 @@
         <div id="zone-mode" class="hidden">
             <div class="zone-nav" id="zone-nav">
                 <button class="zone-nav-btn" id="zone-prev" onclick="navZone(-1)">&larr;</button>
-                <div class="zone-nav-label" id="zone-nav-label">Zone 1</div>
+                <div class="zone-nav-label" id="zone-nav-label-wrap">
+                    <span id="zone-nav-label">Zone 1</span><span class="zone-nav-caret" aria-hidden="true">▾</span>
+                    <select id="zone-select" aria-label="Go to zone" onchange="goZone(+this.value)"></select>
+                </div>
                 <button class="zone-nav-btn" id="zone-next" onclick="navZone(1)">&rarr;</button>
             </div>
             <div class="capture-area" id="zone-capture-area">
@@ -532,6 +568,10 @@
         // Zone navigation state
         let zonesInfo = [];        // [{label, anchors, checked, status}] from backend
         let currentZoneIdx = 0;    // which zone is shown
+        // Set when the operator picks a zone with the arrows: the choice holds
+        // until a photo is checked or a new board starts (the background poll
+        // would otherwise jump back to the first unchecked zone within 2 s).
+        let zonePinned = false;
         let lastInspectionState = 'scanning'; // track to avoid repeating actions
         let actionInProgress = false; // blocks poll during skip/retry transition
         let skipActive = false; // after skip, ignore server state until session changes
@@ -763,6 +803,8 @@
                 const d = await r.json();
                 if (!d.error && d.serial) {
                     onBarcodeFound(d.serial, d.type);
+                } else if (d.wrong_board) {
+                    showWrongBoard(d.error);
                 }
             } catch (e) { /* ignore, retry next frame */ }
             scanBusy = false;
@@ -838,6 +880,12 @@
                         setTimeout(() => switchMode('zone'), 300);
                         return;
                     }
+                    if (d.wrong_board) {
+                        // Another product: say so and keep scanning (the next board may be right)
+                        showWrongBoard(d.error);
+                        setTimeout(() => { reticle.classList.remove('found'); startScan(); }, 2500);
+                        return;
+                    }
                 } catch (e) { /* retry below */ }
                 // Couldn't verify — restart scanning
                 resultDiv.innerHTML = `<div class="result-box result-err">❌ Could not verify. Retrying...</div>`;
@@ -851,6 +899,16 @@
             resultDiv.classList.remove('hidden');
             hasSerial = true;
             setTimeout(() => switchMode('zone'), 300);
+        }
+
+        // The code was read, but it is not a serial of this recipe: the board is not started
+        function showWrongBoard(message) {
+            const resultDiv = document.getElementById('serial-result-mobile');
+            const box = document.createElement('div');
+            box.className = 'result-box result-err';
+            box.textContent = '❌ ' + message;
+            resultDiv.replaceChildren(box);
+            resultDiv.classList.remove('hidden');
         }
 
         // ═══════════════════════════════════════════════════════════
@@ -887,10 +945,13 @@
         //  ZONE NAVIGATION
         // ═══════════════════════════════════════════════════════════
 
-        function navZone(delta) {
-            const newIdx = currentZoneIdx + delta;
-            if (newIdx < 0 || newIdx >= zonesInfo.length) return;
+        function navZone(delta) { goZone(currentZoneIdx + delta); }
+
+        // Arrows and the zone list: the operator's choice holds until the shot is taken
+        function goZone(newIdx) {
+            if (!(newIdx >= 0 && newIdx < zonesInfo.length)) return;
             currentZoneIdx = newIdx;
+            zonePinned = true;
             anchorRefs = (zonesInfo[currentZoneIdx] || {}).anchors || [];
             updateZoneNav();
             // Restart anchor detection for new zone
@@ -903,8 +964,19 @@
             if (!zonesInfo.length) return;
             const zi = zonesInfo[currentZoneIdx] || {};
             const label = document.getElementById('zone-nav-label');
-            const checkedMark = zi.checked ? ' <span class="zone-checked">✓</span>' : '';
-            label.innerHTML = `${zi.label || 'Zone ' + (currentZoneIdx + 1)}${checkedMark} <span style="opacity:1;font-size:12px">${currentZoneIdx + 1}/${zonesInfo.length}</span>`;
+            const mark = z => !z.checked ? '' : z.status === 'warn' ? '⚠' : z.status === 'defect' ? '✕' : '✓';
+            const cls = zi.status === 'warn' ? 'zone-warn' : zi.status === 'defect' ? 'zone-defect' : 'zone-checked';
+            const checkedMark = zi.checked ? ` <span class="${cls}">${mark(zi)}</span>` : '';
+            const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+            label.innerHTML = `${esc(zi.label || 'Zone ' + (currentZoneIdx + 1))}${checkedMark} <span style="opacity:1;font-size:12px">${currentZoneIdx + 1}/${zonesInfo.length}</span>`;
+            // the list behind the name: every zone with its state
+            const sel = document.getElementById('zone-select');
+            const opts = zonesInfo.map((z, i) => `${i + 1}. ${z.label || 'Zone ' + (i + 1)}${z.checked ? '  ' + mark(z) : ''}`);
+            if (sel.dataset.sig !== opts.join('|')) {
+                sel.dataset.sig = opts.join('|');
+                sel.innerHTML = opts.map((t, i) => `<option value="${i}">${esc(t)}</option>`).join('');
+            }
+            sel.value = String(currentZoneIdx);
             document.getElementById('zone-prev').disabled = currentZoneIdx <= 0;
             document.getElementById('zone-next').disabled = currentZoneIdx >= zonesInfo.length - 1;
         }
@@ -1178,6 +1250,8 @@
             try {
                 const fd = new FormData();
                 fd.append('photo', blob, name);
+                // The zone on screen: when several zones are in the frame, this one is checked
+                fd.append('zone_index', currentZoneIdx);
                 const r = await fetch(`${BASE_URL}/api/mobile/${TOKEN}/zone_photo`, { method: 'POST', body: fd });
                 const d = await r.json();
                 if (d.error) {
@@ -1185,8 +1259,9 @@
                 } else {
                     // The server checked the photo already: show its verdict at once
                     photosSent++;
+                    if (d.matched) zonePinned = false;   // shot taken: move on to the next unchecked zone
                     document.getElementById('zone-photo-count').textContent = photosSent;
-                    if (!d.matched) showZoneResult(`Photo #${photosSent}: no zone recognised — retake`, 'err');
+                    if (!d.matched) showZoneResult(d.hint || `Photo #${photosSent}: no zone recognised — retake`, 'err');
                     else showZoneResult(`${d.zone}: ${(d.result || '').toUpperCase()}${d.verdict ? ' — ' + d.verdict : ''}`,
                         d.result === 'ok' ? 'ok' : 'err');
                     await pollProgress();
@@ -1218,6 +1293,7 @@
                     document.getElementById('zone-result-mobile').innerHTML = '';
                     document.getElementById('mobile-action-btns').classList.add('hidden');
                     lastInspectionState = 'scanning';
+                    zonePinned = false;
                     lastBoardSeq = d.board_seq || 0;
                     skipActive = false;
                     retryActive = false;
@@ -1251,7 +1327,7 @@
                     updateZoneNav();
                     // Auto-advance to next unchecked zone
                     const nextUnchecked = zonesInfo.findIndex(z => !z.checked);
-                    if (nextUnchecked >= 0 && nextUnchecked !== currentZoneIdx) {
+                    if (!zonePinned && nextUnchecked >= 0 && nextUnchecked !== currentZoneIdx) {
                         currentZoneIdx = nextUnchecked;
                         anchorRefs = (zonesInfo[currentZoneIdx] || {}).anchors || [];
                         updateZoneNav();
@@ -1266,6 +1342,7 @@
                 const boardSeq = d.board_seq || 0;
                 if (boardSeq > lastBoardSeq) {
                     lastBoardSeq = boardSeq;
+                    zonePinned = false;
                     if (lastInspectionState !== 'complete' && !skipActive) {
                         // Board was just completed (or skipped) — switch to serial
                         lastInspectionState = 'complete';
@@ -1364,6 +1441,7 @@
 
         async function mobileRetryFailed() {
             retryActive = true;
+            zonePinned = false;
             showZoneResult('Rescanning warn/defect zones...', 'info');
             lastInspectionState = 'scanning';
             // Clear failed zones on server

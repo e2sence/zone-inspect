@@ -263,7 +263,10 @@
             }
             x = Math.max(0, x); y = Math.max(0, y);
             w = Math.min(w, 1 - x); h = Math.min(h, 1 - y);
-            zones.push({ x, y, w, h, label: `Zone ${zones.length + 1}`, anchors: [], subzones: [] });
+            // First free number: after deleting a zone, "Zone <count + 1>" could repeat a name
+            let n = zones.length + 1;
+            while (zones.some(z => z.label === `Zone ${n}`)) n++;
+            zones.push({ x, y, w, h, label: `Zone ${n}`, anchors: [], subzones: [] });
             selected = zones.length - 1;
             draw(); renderZones(); changed();
         });

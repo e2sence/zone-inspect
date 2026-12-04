@@ -79,6 +79,7 @@ inspection_config.py   Inspection configuration defaults
 r2_storage.py          Cloudflare R2 storage client
 r2_config.json         R2 credentials (not in repo)
 auth_keys.json         User/API keys (not in repo)
+zi_keys.py             Issue, replace and revoke access keys (run on the server)
 gunicorn.conf.py       Gunicorn configuration
 static/                Frontend assets (JS, CSS)
 templates/             HTML templates (index, login, doc, mobile)
@@ -96,11 +97,27 @@ ROADMAP.md             Development roadmap
 ./deploy/deploy.sh deploy
 ```
 
+## Model weights
+
+The neural engine uses fixed EfficientNet-B4 weights (78 MB, not stored in git).
+The app never downloads them: it reads `models/efficientnet_b4_rwightman-23ab8bcd.pth`
+next to the code, verifies its SHA-256, and otherwise falls back to the copy that
+older installs have in the torch download cache. `MODEL_WEIGHTS=/path/to/file`
+overrides both.
+
+```bash
+./run-fetch-model.sh          # on a machine with internet: download + verify
+./run-fetch-model.sh verify   # check the file already in models/
+```
+
+If the file is missing or wrong, the app logs the reason at startup and
+`/healthz` returns 503 with `"nn_weights": "missing or invalid"`.
+
 ## Configuration
 
 Sensitive files excluded from the repository:
 
-- `auth_keys.json` -- user keys, roles, groups, API keys
+- `auth_keys.json` -- user keys, roles, groups, API keys; changed with `zi_keys.py`, see /doc section 12
 - `r2_config.json` -- Cloudflare R2 credentials
 - `.env` -- environment variables
 

@@ -40,6 +40,16 @@ _TEST_AUTH_KEYS = {
             "scope": "read",
             "group": "line1",
         },
+        "apk_test-station-key": {
+            "name": "Test Station",
+            "scope": "station",
+            "group": "line1",
+        },
+        "apk_test-station-line2": {
+            "name": "Test Station 2",
+            "scope": "station",
+            "group": "line2",
+        },
     },
 }
 

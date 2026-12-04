@@ -1269,6 +1269,7 @@
                     if (r.status === 404) { hasMore = false; break; }
                     const d = await r.json();
                     if (d.error) { hasMore = false; break; }
+                    if (d.resaved) onRetakeSaved(d.resaved);
 
                     d.checked_zones.forEach(i => checkedZones.add(i));
                     if (d.matched && d.defect) {
@@ -1439,6 +1440,7 @@
             const r = await fetch(`/api/session/${sessionId}/check`, { method: 'POST', body: fd });
             const d = await r.json();
             if (d.error) { toast(d.error, 'error'); return; }
+            if (d.resaved) onRetakeSaved(d.resaved);
 
             // Update checked zones
             d.checked_zones.forEach(i => checkedZones.add(i));
@@ -1544,6 +1546,21 @@
             if (d.progress.complete) {
                 await onAllZonesComplete();
             }
+        }
+
+        // A zone photographed again after the board was saved: the server has put
+        // the new photo into the saved result. A decision made on the old photo no
+        // longer applies.
+        function onRetakeSaved(rs) {
+            lastResultId = rs.result_id;
+            // The server keeps this zone in the saved result, not in the session's
+            // checks, so it is missing from checked_zones: mark it here, or its chip
+            // stays grey after "Retry Failed Zones".
+            checkedZones.add(rs.zone);
+            delete userDecisions[rs.zone];
+            delete userSubDecisions[rs.zone];
+            loadHistory();
+            toast(`Retake saved: the board is now ${String(rs.overall).toUpperCase()}`, rs.overall === 'ok' ? 'success' : 'warn');
         }
 
         /* ─── Completion logic: save result, decide next action ─── */
@@ -1994,7 +2011,7 @@
                     card.className = 'tpl-card';
                     const maskBadge = t.barcode_mask ? `<span style="background:var(--accent-dim);color:var(--accent);padding:0 4px;border-radius:2px;font-size:11px;font-family:var(--mono)">${esc(t.barcode_mask)}*</span>` : '';
                     card.innerHTML = `
-                <div style="display:flex;gap:4px;align-items:center"><span class="tpl-name">${esc(t.name)}</span>${maskBadge}<span style="color:var(--muted);font-size:11px">v${t.version}</span></div>
+                <div style="display:flex;gap:4px;align-items:center"><span class="tpl-name">${esc(t.name)}</span>${maskBadge}<span style="color:var(--muted);font-size:11px">v${t.version}</span>${t.trial ? '<span style="color:var(--warn);font-size:11px">trial</span>' : ''}</div>
                 <span class="tpl-meta">Zones: ${t.zone_count}</span>
                 <div class="tpl-actions">
                     <button class="tpl-btn load" data-id="${esc(t.id)}">Load</button>
@@ -2046,6 +2063,7 @@
                     if (currentTemplateName) {
                         document.getElementById('recipe-badge-name').textContent = currentTemplateName;
                         document.getElementById('recipe-badge-version').textContent = d.version ? `v${d.version}` : '';
+                        document.getElementById('recipe-badge-trial').classList.toggle('hidden', !d.trial);
                         const notes = document.getElementById('recipe-notes');
                         notes.textContent = d.operator_notes || '';
                         notes.classList.toggle('hidden', !d.operator_notes);
@@ -2189,6 +2207,7 @@
                     <span class="hr-spacer"></span>
                     <span class="hr-actions">
                         <button class="hr-btn-print" title="Print passport" onclick="event.stopPropagation();printPassport(this)">Print</button>
+                        <button class="hr-btn-print" title="Copy the link to this result" onclick="event.stopPropagation();copyResultLink(this)">Link</button>
                         <span class="hr-expand">&#9654;</span>
                     </span>
                 </div>
@@ -2294,7 +2313,7 @@
 
             // Stats row
             const statsRow = row.querySelector('.hd-stats-row');
-            const recipeStat = r.template_name ? `<div class="hd-stat-card"><div class="hd-stat-val" style="color:var(--accent);font-size:11px">${r.template_name}${r.recipe_version ? ' v' + r.recipe_version : ''}</div><div class="hd-stat-label">Recipe</div></div>` : '';
+            const recipeStat = r.template_name ? `<div class="hd-stat-card"><div class="hd-stat-val" style="color:var(--accent);font-size:11px">${r.template_name}${r.recipe_version ? ' v' + r.recipe_version : ''}${r.recipe_trial ? ' (trial)' : ''}</div><div class="hd-stat-label">Recipe</div></div>` : '';
             // Extract sensitivity from first zone that has it
             const _sensZone = zones.find(z => z.zone_sensitivity != null);
             const _zSens = _sensZone ? _sensZone.zone_sensitivity.toFixed(2) : null;
@@ -2369,7 +2388,8 @@
                 const card = document.createElement('div');
                 card.className = 'hd-zone-card';
                 const hasImg = z.image && r.result_id;
-                const imgSrc = hasImg ? `/api/results/${r.result_id}/image/${z.image}` : '';
+                // With ?mark=1 the server outlines the inspected zone on the photo (results that kept its position)
+                const imgSrc = hasImg ? `/api/results/${r.result_id}/image/${z.image}${z.photo_quad ? '?mark=1' : ''}` : '';
                 const refSrc = hasImg ? `/api/results/${r.result_id}/image/ref_${i}.jpg` : '';
                 const effStatus = _zoneEff(z);
                 const calcStatus = z.status || 'unchecked';
@@ -2438,6 +2458,19 @@
             document.getElementById('zcm-reference').src = '';
         }
 
+        // The page of one saved result (/r/<id>): the same link the line system logs
+        async function copyResultLink(btn) {
+            const r = btn.closest('.history-row')._resultData;
+            if (!r || !r.result_id) return;
+            const url = `${location.origin}/r/${r.result_id}`;
+            try {
+                await navigator.clipboard.writeText(url);
+                toast('Link copied', 'success');
+            } catch (e) {
+                window.prompt('Link to this result:', url);     // no clipboard access: show it to copy by hand
+            }
+        }
+
         function printPassport(btn) {
             const row = btn.closest('.history-row');
             const r = row._resultData;
@@ -2501,7 +2534,7 @@
                     <div class="pp-meta">
                         <div class="pp-meta-cell"><span class="pp-meta-label">Serial</span><span class="pp-meta-val">${r.serial || '—'}</span></div>
                         <div class="pp-meta-cell"><span class="pp-meta-label">Type</span><span class="pp-meta-val">${r.serial_type || '—'}</span></div>
-                        <div class="pp-meta-cell"><span class="pp-meta-label">Recipe</span><span class="pp-meta-val">${r.template_name || '—'}${r.recipe_version ? ' v' + r.recipe_version : ''}</span></div>
+                        <div class="pp-meta-cell"><span class="pp-meta-label">Recipe</span><span class="pp-meta-val">${r.template_name || '—'}${r.recipe_version ? ' v' + r.recipe_version : ''}${r.recipe_trial ? ' (trial)' : ''}</span></div>
                         <div class="pp-meta-cell"><span class="pp-meta-label">Date</span><span class="pp-meta-val">${ts}</span></div>
                         <div class="pp-meta-cell"><span class="pp-meta-label">Operator</span><span class="pp-meta-val">${r.operator || '—'}</span></div>
                         <div class="pp-meta-cell"><span class="pp-meta-label">Zones</span><span class="pp-meta-val">${r.zones_checked || 0}/${r.zones_total || 0}</span></div>

@@ -1,0 +1,17 @@
+; Copy this file to zi_station.ini (next to zi_station.py) and fill it in.
+; zi_station.ini holds an access key: do not put it in shared folders or in git.
+
+[zone-inspect]
+; Address of the Zone Inspect server, no trailing slash.
+url = https://inspect.metaprodtrace.com
+
+; Station API key (starts with apk_). The administrator issues one per station
+; or per line; it runs inspections in its own group and can do nothing else.
+key = apk_REPLACE_ME
+
+; Recipe to inspect with (exact name, as in the recipe list).
+recipe = Board-X
+
+; Name of this station: it is saved with every result as the operator.
+; Two stations must not share a name — the second would take over the session.
+station = robot-1

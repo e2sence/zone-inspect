@@ -12,9 +12,14 @@ published to the line by a lead.
 
 - Recipe versions (draft / active / archived); old templates migrated with their history.
 - Good and defect samples captured from a phone; defect labelling.
-- Publish gates: at least 15 good samples per zone from 2 or more phones,
-  2 defect samples per zone, 1 per critical subzone. A recipe that misses a
+- Publish gates: at least 15 good samples per zone, 2 defect samples per zone,
+  1 per critical subzone (good samples from a single phone only warn). A recipe that misses a
   defect sample is not published unless the miss is explicitly accepted.
+- Trial publishing: when only samples are missing (a new product with no defect
+  boards yet), a lead can put the recipe on the line with a reason. It is marked
+  "trial" for operators, in results and in the line-system log.
+- Good samples from the line: zone photos of saved inspections that ended up OK
+  (calculated, or accepted by the operator) can be added to a draft by the lead.
 - Photo quality check (sharpness, exposure, resolution) for the reference and for every sample.
 - Operators see published recipes only; strictness comes from the recipe.
 
@@ -24,8 +29,18 @@ Was "Calibration Mode" in the old plan (phases 1–3 and auto-sensitivity).
 - A model of normal variation per zone, built from the good samples.
 - OK limit per zone, set from the good samples and checked against the defect samples; presets.
 - Suspect good samples are pointed out.
+- Known-defect check: a zone with 2+ defect samples is also compared, as a whole, with the good
+  and the defect samples. On by itself only when built from *Missing* samples; otherwise the lead
+  switches it on per zone (it flagged 5 of 19 good line photos in one zone whose defect samples
+  were shot differently). Tried on a wire clip over a relay and a wire across a capacitor.
 - Viewpoint is measured relative to the good samples; a live hint on the phone
   viewfinder keeps the operator within it.
+
+### Photo alignment
+- A photo the strict test rejects gets a second chance with a method that copes
+  with boards full of identical parts and with closer shots.
+- Still weak: shots two to three times closer than the reference. They need a
+  close-up reference per zone (see Later).
 
 ### Phone inspection
 - A zone is checked as soon as its photo is uploaded; the camera stays open between shots.
@@ -40,11 +55,24 @@ scanned serial number.
   result, ends with `EXIT WITH ERRORLEVEL==N`. Python 3.7+, no dependencies.
 - `/r/<result_id>` — a read-only page of one result.
 
+### Robot station API
+A robot with a camera (or any program) runs inspections through
+`/api/v1/station/`: load a recipe, then per board — serial photo (read on the
+server), one photo per zone with the verdict in the answer, finish; plus state
+and abort. Station keys (scope `station`) can do only this. Every request is
+safe to repeat. Client for a Raspberry Pi: `integrations/station/zi_station.py`.
+A phone can be the station's camera: it opens `/mobile/station` from a QR code
+and takes a frame whenever the station asks (`/api/v1/station/camera/...`); with
+`camera=<token>` board and zone requests take the frame from it themselves. The
+phone keeps one waiting request instead of polling. Frames are never stored.
+
 ### Production
 - Several stations at once: 8 web threads, at most 2 zone checks at a time.
 - Deterministic matching, cached reference features.
 - `run-deploy.sh`: copies only changed tracked files, never deletes, backs up,
   waits for the health check, can roll back.
+- `zi_keys.py` (on the server): list, issue, replace and revoke access keys;
+  backs up the keys file, replaces it in one step, shows a key once.
 
 ## Next
 
@@ -81,11 +109,23 @@ smaller than 48 px.
 
 ## Later
 
+### Robot station: next steps
+Not built yet, waiting for the first robot on a bench: arm poses per zone kept
+in the recipe (a "Robot poses" step in Studio), good samples collected by the
+robot itself, a start command from the line system ("inspect this board now and
+wait for the result"), several zones from one photo.
+
 ### Backbone: EfficientNetV2-S instead of EfficientNet-B4
 Expected to be 30–40% faster on CPU. Postponed: calibration models are built
 from B4 features, so every published recipe would have to be recalibrated and
 re-checked against its defect samples. Worth doing when check time becomes the
 bottleneck, and with a migration plan for existing recipes.
+
+### Close-up reference per zone
+Operators get a sharper picture by holding the phone closer, but a photo is
+aligned against the whole-board reference, where a zone is only a few hundred
+pixels wide. A close-up reference per zone (or aligning against close-up good
+samples) would make such shots work. Needs real close-up photos to design against.
 
 ### Calibration confidence in the API
 Return how well a recipe is calibrated (`calibration_confidence`) with results,

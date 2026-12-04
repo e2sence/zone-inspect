@@ -30,7 +30,7 @@ MIRROR_FIELDS = ("name", "barcode_mask", "zones", "ref_image",
 MIN_GOOD_PER_ZONE = 15
 MIN_DEFECT_PER_ZONE = 2
 MIN_DEFECT_PER_CRITICAL_SUBZONE = 1
-MIN_DEVICES = 2               # among GOOD samples: phone-to-phone variation is normal
+MIN_DEVICES = 2               # among GOOD samples: recommended, not required (a line may have one phone)
 MIN_BOARDS = 3
 MIN_FEATURE_PX = 48           # zone/subzone short side in a sample photo
 
@@ -236,6 +236,17 @@ def locate_box(box: dict, zones: list[dict]):
     return best, None
 
 
+ONLY_ZONE_MIN_IOU = 0.8
+
+
+def box_iou(a: dict, b: dict) -> float:
+    """Overlap of two boxes {x, y, w, h}: intersection over union, 0..1."""
+    ix = max(0.0, min(a["x"] + a["w"], b["x"] + b["w"]) - max(a["x"], b["x"]))
+    iy = max(0.0, min(a["y"] + a["h"], b["y"] + b["h"]) - max(a["y"], b["y"]))
+    union = a["w"] * a["h"] + b["w"] * b["h"] - ix * iy
+    return ix * iy / union if union > 0 else 0.0
+
+
 def derive_sample(sample: dict, version: dict) -> dict:
     """Sample as seen by a version: visible zones and defect locations computed
     against the version's reference and zones. `stale` = aligned to another
@@ -250,6 +261,14 @@ def derive_sample(sample: dict, version: dict) -> dict:
            zone_visibility(align["H"], (sample["width"], sample["height"]),
                            version.get("ref_size") or (1, 1), zones))
     out["visible_zones"] = [i for i, v in enumerate(vis) if v]
+    # A photo taken from a line inspection speaks only for the zone that was
+    # judged in it. That zone is remembered by its box, so it is still found
+    # after zones are reordered or renamed, and no longer counts if the zone
+    # was moved or resized.
+    only = sample.get("only_zones")
+    if only:
+        out["visible_zones"] = [i for i in out["visible_zones"]
+                                if any(box_iou(zones[i], g) >= ONLY_ZONE_MIN_IOU for g in only)]
     out["zones"] = {str(i): "ok" for i in out["visible_zones"]}
     defects = []
     for d in sample.get("defects", []):
@@ -316,8 +335,13 @@ def sample_summary(version: dict, samples: list[dict]) -> dict:
 def publish_check(version: dict, summary: dict, calib_state: dict | None = None) -> dict:
     """What blocks publishing, what the lead must accept explicitly (with a
     reason) and what only warns. English strings for the Studio UI.
-    calib_state (from the app): {"present", "fresh", "missed", "missed_detail", "skipped"}."""
-    blockers, warnings, needs_ack = [], [], []
+    calib_state (from the app): {"present", "fresh", "missed", "missed_detail", "skipped"}.
+
+    Blockers are of two kinds. `hard` ones (no reference, no zones, no fresh
+    calibration) always block. `shortfalls` are missing samples: with only
+    those left, the recipe may go to the line as a TRIAL version with a reason
+    (`trial_ok`) — a new product often has no defect boards yet."""
+    blockers, warnings, needs_ack, shortfalls = [], [], [], []
     if calib_state is not None:
         if not calib_state.get("present"):
             blockers.append("Not calibrated: run calibration in step 6")
@@ -337,17 +361,18 @@ def publish_check(version: dict, summary: dict, calib_state: dict | None = None)
         blockers.append("No zones defined")
     for z in summary["zones"]:
         if z["good"] < MIN_GOOD_PER_ZONE:
-            blockers.append(f"{z['label']}: {z['good']}/{MIN_GOOD_PER_ZONE} good samples")
+            shortfalls.append(f"{z['label']}: {z['good']}/{MIN_GOOD_PER_ZONE} good samples")
         if z["defect"] < MIN_DEFECT_PER_ZONE:
-            blockers.append(f"{z['label']}: {z['defect']}/{MIN_DEFECT_PER_ZONE} defect samples")
+            shortfalls.append(f"{z['label']}: {z['defect']}/{MIN_DEFECT_PER_ZONE} defect samples")
         for c in z["critical_subzones"]:
             if c["defects"] < MIN_DEFECT_PER_CRITICAL_SUBZONE:
-                blockers.append(f"{z['label']} / {c['label']} (critical): no defect sample")
+                shortfalls.append(f"{z['label']} / {c['label']} (critical): no defect sample")
     if summary.get("stale"):
         warnings.append(f"{summary['stale']} sample(s) were aligned to an older reference; re-align them to count")
     good_devices = [d for d in summary.get("good_devices", []) if d != "unknown"]
     if len(good_devices) < MIN_DEVICES:
-        blockers.append(f"Good samples from {len(good_devices)} phone(s); at least {MIN_DEVICES} different phones required")
+        warnings.append(f"Good samples from {len(good_devices)} phone(s): boards photographed with another phone "
+                        "may give false alarms; add good samples from it before it is used on the line")
     for z in summary["zones"]:
         sm = z.get("smallest") or {}
         if sm.get("px_in_photos") is not None and sm["px_in_photos"] < MIN_FEATURE_PX:
@@ -358,4 +383,8 @@ def publish_check(version: dict, summary: dict, calib_state: dict | None = None)
     if calib_state and calib_state.get("view_outliers"):
         warnings.append(f"{calib_state['view_outliers']} sample(s) shot from a different angle than most good samples "
                         "(step 6): exclude them or reshoot them the usual way")
-    return {"ok": not blockers, "blockers": blockers, "warnings": warnings, "needs_ack": needs_ack}
+    hard = blockers
+    return {"ok": not hard and not shortfalls, "blockers": hard + shortfalls,
+            "hard": hard, "shortfalls": shortfalls,
+            "trial_ok": not hard and bool(shortfalls),
+            "warnings": warnings, "needs_ack": needs_ack}

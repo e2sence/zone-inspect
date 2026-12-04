@@ -74,6 +74,7 @@
             <div class="st-layout">
                 <div class="st-main">
                     <div id="no-draft" class="card hidden">
+                        <div id="live-summary"></div>
                         <p class="st-muted">This recipe has no draft. Use <b>Edit (new draft)</b> to change zones,
                             reference or samples; the line keeps using the live version until you publish.</p>
                     </div>
@@ -174,6 +175,7 @@
                             <div id="publish-check"></div>
                             <div class="st-row">
                                 <button class="btn" id="btn-publish">Publish to the line</button>
+                                <button class="btn btn-outline hidden" id="btn-publish-trial">Publish as trial</button>
                                 {% if auth_role == 'admin' %}
                                 <button class="btn btn-outline hidden" id="btn-publish-force">Publish anyway (admin)</button>
                                 {% endif %}

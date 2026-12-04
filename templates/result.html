@@ -10,60 +10,116 @@
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
 
+        :root {
+            --bg: #0a0c10; --card: #111318; --border: #21262d; --text: #c9d1d9;
+            --bright: #f0f6fc; --muted: #8b949e; --ok: #56d364; --warn: #e3b341;
+            --defect: #ff7b72; --link: #58a6ff;
+        }
+
         body {
-            background: #0a0c10;
-            color: #c9d1d9;
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 14px;
+            background: var(--bg); color: var(--text);
+            font-family: 'JetBrains Mono', monospace; font-size: 14px;
             padding: 24px 16px 48px;
         }
 
-        main { max-width: 980px; margin: 0 auto; }
-
-        a { color: #58a6ff; }
+        main { max-width: 1040px; margin: 0 auto; }
+        a { color: var(--link); }
+        h1 { font-size: 22px; color: var(--bright); overflow-wrap: anywhere; }
+        h2 { font-size: 15px; color: var(--bright); margin: 26px 0 10px; }
 
         .top { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-bottom: 20px; }
-
-        h1 { font-size: 22px; color: #f0f6fc; overflow-wrap: anywhere; }
 
         .badge {
             font-weight: 700; padding: 6px 14px; border-radius: 6px;
             text-transform: uppercase; letter-spacing: .04em; white-space: nowrap;
         }
 
-        .pass { background: #12371f; color: #56d364; }
-        .fail { background: #4a1418; color: #ff7b72; }
+        .pass { background: #12371f; color: var(--ok); }
+        .fail { background: #4a1418; color: var(--defect); }
 
-        .st { font-weight: 700; text-transform: uppercase; }
-        .st-ok { color: #56d364; }
-        .st-warn { color: #e3b341; }
-        .st-defect { color: #ff7b72; }
-        .st-unchecked { color: #8b949e; }
+        .st { font-weight: 700; text-transform: uppercase; white-space: nowrap; }
+        .st-ok { color: var(--ok); }
+        .st-warn { color: var(--warn); }
+        .st-defect { color: var(--defect); }
+        .st-unchecked { color: var(--muted); }
+
+        .note { color: var(--muted); font-size: 12px; }
+        .gate { margin-top: 24px; }
+        .gate h2 { font-size: 14px; margin: 0 0 6px; }
+        .gate textarea { width: 100%; box-sizing: border-box; margin-top: 8px; padding: 10px; resize: vertical;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5;
+            white-space: pre; overflow-x: auto; color: var(--text); background: var(--card, #11151c);
+            border: 1px solid var(--border); border-radius: 6px; }
+
+        .summary { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 
         dl {
             display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px;
-            background: #111318; border: 1px solid #21262d; border-radius: 10px;
-            padding: 16px 18px; margin-bottom: 24px;
+            background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+            padding: 16px 18px;
         }
 
-        dt { color: #8b949e; }
+        dt { color: var(--muted); }
         dd { overflow-wrap: anywhere; }
 
-        .zone {
-            background: #111318; border: 1px solid #21262d; border-radius: 10px;
-            padding: 14px 16px; margin-bottom: 14px;
+        .zlist { list-style: none; margin-top: 12px; display: grid; gap: 4px; }
+        .zlist a { display: flex; gap: 10px; text-decoration: none; color: var(--text); padding: 3px 0; }
+        .zlist a:hover b { text-decoration: underline; }
+        .zlist .num, .zone-hdr .num {
+            display: inline-flex; align-items: center; justify-content: center; flex: none;
+            min-width: 22px; height: 22px; padding: 0 5px; border-radius: 11px;
+            background: #30363d; color: var(--bright); font-size: 12px; font-weight: 700;
         }
 
-        .zone-hdr { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; margin-bottom: 10px; }
-        .zone-hdr b { color: #f0f6fc; overflow-wrap: anywhere; }
-        .note { color: #8b949e; font-size: 12px; }
+        .board { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+        .board-pic { position: relative; }
+        .board-pic img { width: 100%; height: auto; display: block; border-radius: 6px; }
+        .board-pic svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+        .board .note { margin-top: 8px; }
+        svg .z-ok { stroke: var(--ok); }
+        svg .z-warn { stroke: var(--warn); }
+        svg .z-defect { stroke: var(--defect); }
+        svg .z-unchecked { stroke: var(--muted); }
+        svg rect { fill: none; pointer-events: all; }
+        svg a:hover rect { fill: rgba(255, 255, 255, .12); }
+        svg text { fill: #fff; font-weight: 700; paint-order: stroke; stroke: #000; }
 
-        .imgs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        .zone {
+            background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+            padding: 14px 16px; margin-bottom: 14px; scroll-margin-top: 12px;
+        }
+
+        .zone.is-defect { border-color: #6e2a2a; }
+        .zone.is-warn { border-color: #6b5518; }
+
+        .zone-hdr { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+        .zone-hdr b { color: var(--bright); overflow-wrap: anywhere; }
+        .verdict { margin: 6px 0 12px; color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
+
+        .trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+        .trio.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         figure { min-width: 0; }
-        figcaption { color: #8b949e; font-size: 12px; margin-bottom: 4px; }
-        img { width: 100%; height: auto; border-radius: 6px; display: block; background: #0a0c10; }
+        figcaption { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+        figure img {
+            width: 100%; height: auto; display: block; border-radius: 6px;
+            background: var(--bg); object-fit: fill;
+        }
 
-        @media (max-width: 560px) { .imgs { grid-template-columns: 1fr; } }
+        .subs { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; }
+        .sub { display: grid; grid-template-columns: 150px repeat(3, minmax(0, 110px)); gap: 8px; align-items: center; margin-top: 8px; }
+        .sub img { width: 100%; height: auto; display: block; border-radius: 4px; background: var(--bg); }
+        .sub-ok { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 6px; }
+
+        details { margin-top: 12px; }
+        summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+        details img { max-width: 100%; height: auto; display: block; border-radius: 6px; margin-top: 8px; }
+
+        @media (max-width: 720px) {
+            .summary { grid-template-columns: 1fr; }
+            .trio, .trio.two { grid-template-columns: 1fr; }
+            .sub { grid-template-columns: 1fr 1fr 1fr; }
+            .sub > div:first-child { grid-column: 1 / -1; }
+        }
     </style>
 </head>
 
@@ -71,52 +127,155 @@
     <main>
         <div class="top">
             <h1>{{ r.serial or 'No serial' }}</h1>
-            <span class="badge {{ v.verdict }}">
-                {%- if v.reason == 'ok' %}Pass
+            {# a trial recipe's OK is not a pass for the line system — say the same here #}
+            <span class="badge {{ 'fail' if r.recipe_trial else v.verdict }}">
+                {%- if v.reason == 'ok' and r.recipe_trial %}All zones OK — not a pass: trial recipe
+                {%- elif v.reason == 'ok' %}Pass
                 {%- elif v.reason == 'defect' %}Fail — defect
                 {%- elif v.reason == 'warn' %}Fail — undecided warning
                 {%- else %}Fail — inspection incomplete{% endif -%}
             </span>
         </div>
 
-        <dl>
-            <dt>Recipe</dt>
-            <dd>{{ r.template_name or '—' }}{% if r.recipe_version %} · version {{ r.recipe_version }}{% endif %}</dd>
-            <dt>Operator</dt>
-            <dd>{{ r.operator or '—' }}</dd>
-            <dt>Saved</dt>
-            <dd>{{ (r.timestamp or '')[:19] | replace('T', ' ') }} (UTC+8)</dd>
-            <dt>Zones checked</dt>
-            <dd>{{ v.zones_checked }} of {{ v.zones_total }}</dd>
-            <dt>Result ID</dt>
-            <dd>{{ r.result_id }}</dd>
-        </dl>
+        <div class="summary">
+            <div>
+                <dl>
+                    <dt>Recipe</dt>
+                    <dd>{{ r.template_name or '—' }}{% if r.recipe_version %} · version {{ r.recipe_version }}{% endif %}{% if r.recipe_trial %} · <span class="st-warn">trial (published with fewer samples than required)</span>{% endif %}</dd>
+                    <dt>Operator</dt>
+                    <dd>{{ r.operator or '—' }}</dd>
+                    <dt>Saved</dt>
+                    <dd>{{ (r.timestamp or '')[:19] | replace('T', ' ') }} (UTC+8)</dd>
+                    <dt>Zones checked</dt>
+                    <dd>{{ v.zones_checked }} of {{ v.zones_total }}</dd>
+                    <dt>Result ID</dt>
+                    <dd>{{ r.result_id }}</dd>
+                </dl>
+                <ul class="zlist">
+                    {% for z in zones %}
+                    <li><a href="#zone-{{ z.n }}"><span class="num">{{ z.n }}</span><b>{{ z.label or 'Zone ' ~ z.n }}</b>
+                            <span class="st st-{{ z.status }}">{{ 'not checked' if z.status == 'unchecked' else z.status }}</span></a></li>
+                    {% endfor %}
+                </ul>
+            </div>
 
+            {% if board %}
+            <div class="board">
+                <div class="board-pic">
+                    <img src="{{ board.image }}" alt="Reference photo of the board with the inspected zones outlined">
+                    <svg viewBox="0 0 {{ board.w }} {{ board.h }}" preserveAspectRatio="none">
+                        {% set lw = (board.w if board.w > board.h else board.h) / 260 %}
+                        {% for z in zones %}{% if z.box %}
+                        <a href="#zone-{{ z.n }}" aria-label="Zone {{ z.n }}: {{ z.label }}, {{ z.status }}">
+                            <rect class="z-{{ z.status }}" x="{{ z.box.x }}" y="{{ z.box.y }}" width="{{ z.box.w }}" height="{{ z.box.h }}" stroke-width="{{ lw }}" rx="{{ lw * 2 }}"></rect>
+                            <text x="{{ z.box.x + lw * 3 }}" y="{{ z.box.y + lw * 15 }}" font-size="{{ lw * 13 }}" stroke-width="{{ lw * 1.5 }}">{{ z.n }}</text>
+                        </a>
+                        {% endif %}{% endfor %}
+                    </svg>
+                </div>
+                <p class="note">Where the zones are on the board (reference photo of the recipe). Outline colour = result of the zone.</p>
+            </div>
+            {% endif %}
+        </div>
+
+        <h2>Zones</h2>
         {% for z in zones %}
-        <section class="zone">
+        <section class="zone is-{{ z.status }}" id="zone-{{ z.n }}">
             <div class="zone-hdr">
-                <b>{{ z.label or 'Zone ' ~ loop.index }}</b>
-                <span class="st st-{{ z.status }}">{{ z.status }}</span>
+                <span class="num">{{ z.n }}</span>
+                <b>{{ z.label or 'Zone ' ~ z.n }}</b>
+                <span class="st st-{{ z.status }}">{{ 'not checked' if z.status == 'unchecked' else z.status }}</span>
                 {% if z.decided and z.calculated != z.status %}
-                <span class="note">operator's decision; calculated: {{ z.calculated }}</span>
+                <span class="note">operator's decision · calculated: {{ z.calculated }}</span>
                 {% endif %}
             </div>
-            {% if z.image %}
-            <div class="imgs">
+
+            {% if not z.checked %}
+            <p class="verdict note">No photo of this zone was taken in this inspection.</p>
+            <div class="trio two">
                 <figure>
-                    <figcaption>Inspected board</figcaption>
-                    <img src="{{ z.image }}" alt="Photo of zone {{ z.label }}" loading="lazy">
-                </figure>
-                <figure>
-                    <figcaption>Reference</figcaption>
-                    <img src="{{ z.reference }}" alt="Reference for zone {{ z.label }}" loading="lazy">
+                    <figcaption>Reference — how it should look</figcaption>
+                    <a href="{{ z.reference }}" target="_blank" rel="noopener"><img src="{{ z.reference }}" alt="Reference picture of zone {{ z.label }}" loading="lazy"></a>
                 </figure>
             </div>
+            {% else %}
+            <p class="verdict">{{ z.verdict }}</p>
+
+            {% if z.extracted %}
+            <div class="trio{{ '' if z.defects else ' two' }}">
+                <figure>
+                    <figcaption>Reference — how it should look</figcaption>
+                    <a href="{{ z.reference }}" target="_blank" rel="noopener"><img src="{{ z.reference }}" {% if z.ratio %}style="aspect-ratio: {{ z.ratio }}"{% endif %} alt="Reference picture of zone {{ z.label }}" loading="lazy"></a>
+                </figure>
+                <figure>
+                    <figcaption>This board — the same area</figcaption>
+                    <a href="{{ z.extracted }}" target="_blank" rel="noopener"><img src="{{ z.extracted }}" {% if z.ratio %}style="aspect-ratio: {{ z.ratio }}"{% endif %} alt="Zone {{ z.label }} cut out of the inspection photo" loading="lazy"></a>
+                </figure>
+                {% if z.defects %}
+                <figure>
+                    <figcaption>{{ 'Differences found — outlined in red' if z.calculated != 'ok' else 'Differences — nothing outlined means none found' }}</figcaption>
+                    <a href="{{ z.defects }}" target="_blank" rel="noopener"><img src="{{ z.defects }}" {% if z.ratio %}style="aspect-ratio: {{ z.ratio }}"{% endif %} alt="Zone {{ z.label }} with the differences outlined" loading="lazy"></a>
+                </figure>
+                {% endif %}
+            </div>
+            {% else %}
+            <div class="trio two">
+                <figure>
+                    <figcaption>Reference — how it should look</figcaption>
+                    <a href="{{ z.reference }}" target="_blank" rel="noopener"><img src="{{ z.reference }}" alt="Reference picture of zone {{ z.label }}" loading="lazy"></a>
+                </figure>
+                <figure>
+                    <figcaption>Photo taken for this zone — whole frame</figcaption>
+                    <a href="{{ z.photo }}" target="_blank" rel="noopener"><img src="{{ z.photo }}" alt="Photo taken for zone {{ z.label }}" loading="lazy"></a>
+                </figure>
+            </div>
+            <p class="note" style="margin-top:8px">This result was saved before zone cut-outs were kept, so the whole photo is shown.</p>
+            {% endif %}
+
+            {% set bad = z.subzones | rejectattr('status', 'equalto', 'ok') | list %}
+            {% set good = z.subzones | selectattr('status', 'equalto', 'ok') | list %}
+            {% if z.subzones %}
+            <div class="subs">
+                <p class="note">Subzones — parts inside this zone that are judged separately</p>
+                {% for s in bad %}
+                <div class="sub">
+                    <div><b>{{ s.label }}</b> <span class="st st-{{ s.status }}">{{ s.status }}</span></div>
+                    {% if s.reference %}<a href="{{ s.reference }}" target="_blank" rel="noopener"><img src="{{ s.reference }}" alt="Reference of subzone {{ s.label }}" title="Reference" loading="lazy"></a>{% else %}<span></span>{% endif %}
+                    {% if s.extracted %}<a href="{{ s.extracted }}" target="_blank" rel="noopener"><img src="{{ s.extracted }}" alt="Subzone {{ s.label }} on this board" title="This board" loading="lazy"></a>{% else %}<span></span>{% endif %}
+                    {% if s.defects %}<a href="{{ s.defects }}" target="_blank" rel="noopener"><img src="{{ s.defects }}" alt="Differences in subzone {{ s.label }}" title="Differences" loading="lazy"></a>{% else %}<span></span>{% endif %}
+                </div>
+                {% endfor %}
+                {% if good %}
+                <div class="sub-ok">
+                    {% for s in good %}<span>{{ s.label }} <span class="st st-ok">ok</span>{% if s.decided and s.calculated != 'ok' %} <span class="note">(operator; calculated {{ s.calculated }})</span>{% endif %}</span>{% endfor %}
+                </div>
+                {% endif %}
+            </div>
+            {% endif %}
+
+            {% if z.extracted and z.photo %}
+            <details>
+                <summary>Whole photo taken for this zone</summary>
+                <a href="{{ z.photo }}" target="_blank" rel="noopener"><img src="{{ z.photo }}" alt="Whole photo taken for zone {{ z.label }}" loading="lazy"></a>
+            </details>
+            {% endif %}
             {% endif %}
         </section>
         {% endfor %}
 
-        <p class="note"><a href="/">Open Zone Inspect</a> — full details are in History.</p>
+        {% if gate_text %}
+        <section class="gate">
+            <h2>Line system output for this serial</h2>
+            <p class="note">What the line system logs for serial <b>{{ r.serial or '—' }}</b> if it asks now: the
+                verdict of the latest inspection of this serial, the zones of that inspection and every
+                inspection saved for it (as seen with your access; a station adds its answer time and
+                script version, and its own recipe or age filter if one is set).</p>
+            <textarea readonly rows="{{ [gate_text.count('\n') + 2, 40] | min }}" spellcheck="false"
+                aria-label="Line system output for this serial" onclick="this.select()">{{ gate_text }}</textarea>
+        </section>
+        {% endif %}
+
+        <p class="note"><a href="/">Open Zone Inspect</a> — the same result is in History.</p>
     </main>
 </body>
 
