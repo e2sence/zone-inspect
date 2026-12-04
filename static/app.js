@@ -1553,6 +1553,10 @@
         // longer applies.
         function onRetakeSaved(rs) {
             lastResultId = rs.result_id;
+            // The server keeps this zone in the saved result, not in the session's
+            // checks, so it is missing from checked_zones: mark it here, or its chip
+            // stays grey after "Retry Failed Zones".
+            checkedZones.add(rs.zone);
             delete userDecisions[rs.zone];
             delete userSubDecisions[rs.zone];
             loadHistory();
