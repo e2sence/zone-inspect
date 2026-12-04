@@ -1162,12 +1162,108 @@ curl -s "$HOST/api/v1/results"
                         <p>External API keys (<span class="kw">apk_</span> prefix) also support group scoping:</p>
                         <p>-- Key with <code>"group": "line1"</code> can only read results from that group.<br>
                             -- Key without group can read all results.<br>
-                            -- Scope "read" limits to GET requests on /api/v1/* endpoints.</p>
+                            -- Scope "read" limits to GET requests on /api/v1/* endpoints.<br>
+                            -- Scope "station" adds the robot station requests (/api/v1/station/*).</p>
 
                         <p><span class="kw">Header Badge</span></p>
                         <p>The top-right corner of the interface shows the current user's name, role, and group.</p>
 
-                        <p><span class="kw">Configuration</span></p>
+                        <h4>Managing keys (administrator)</h4>
+                        <p>Keys are issued, replaced and revoked with <code>zi_keys.py</code> on the server. There is
+                            no page for this in the application on purpose: managing keys needs SSH access to the
+                            server, an administrator key alone is not enough. Log in to the server as the user the
+                            application runs as and work in the application folder, <strong>without sudo</strong>:</p>
+                        <pre>cd /opt/pcb-inspect
+
+python3 zi_keys.py list
+python3 zi_keys.py check
+python3 zi_keys.py add-user "operator4" --role operator --group line1
+python3 zi_keys.py add-user "lead for line3" --role lead --group line3
+python3 zi_keys.py add-api "MES gate line3" --scope read --group line3
+python3 zi_keys.py add-api "Robot station line3" --scope station --group line3
+python3 zi_keys.py rotate "operator2"
+python3 zi_keys.py revoke "operator2"</pre>
+                        <table style="width:100%;border-collapse:collapse;margin:8px 0 12px;font-size:13px">
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">list</td>
+                                <td style="padding:4px 8px">All keys: name, role or scope, group and fingerprint. The keys themselves are never shown.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">check</td>
+                                <td style="padding:4px 8px">Asks for a key (typing is hidden) and says whose it is, or that it is not valid. The first thing to do when "the key does not work".</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">add-user</td>
+                                <td style="padding:4px 8px">A key for a person. <code>--role admin | lead | operator</code>; <code>--group</code> is required for lead and operator and not allowed for admin.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">add-api</td>
+                                <td style="padding:4px 8px">A key for a program, prefix <code>apk_</code>. <code>--scope read</code> — results only (line system, <code>zi_check.py</code>); <code>--scope station</code> — also runs inspections (robot station). <code>--group NAME</code>, or <code>--all-groups</code> for a key that sees every group.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">rotate</td>
+                                <td style="padding:4px 8px">A new key instead of the old one; name, role and group stay. For a lost or leaked key. The old key stops working at once.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">revoke</td>
+                                <td style="padding:4px 8px">Removes the key. It stops working at once: the person is sent to the login page, a station gets 401.</td>
+                            </tr>
+                        </table>
+                        <p><span class="kw">Rules</span></p>
+                        <ul>
+                            <li><strong>A key is shown once</strong>, when it is issued or replaced. It cannot be shown
+                                again: a lost key is replaced with <code>rotate</code>.</li>
+                            <li><strong>An entry is named by its name or fingerprint</strong>, never by the key itself:
+                                a key on the command line stays in the shell history. The fingerprint is six characters
+                                from <code>list</code>; it identifies a key and cannot be used to log in.</li>
+                            <li><strong>Changes work at once</strong>; the application is not restarted and running
+                                inspections are not interrupted.</li>
+                            <li><strong>The previous file is kept</strong> before every change:
+                                <code>~/backups/auth_keys-DATE-TIME-before-ACTION.json</code>. The command prints the
+                                path. These copies hold keys: keep the folder private.</li>
+                            <li><strong>Asked before acting</strong>: revoke, rotate, a new administrator, a group that
+                                did not exist before (usually a typing mistake) and a key for all groups are confirmed
+                                by typing <code>yes</code>. <code>--yes</code> skips the question,
+                                <code>--dry-run</code> checks everything and writes nothing.</li>
+                            <li><strong>Names are unique</strong>. The last administrator cannot be revoked.</li>
+                            <li><strong>Keys for people</strong> are 16 letters and digits without the look-alikes
+                                <code>0 O 1 l I</code>. Keys issued earlier by hand may contain them and other
+                                symbols — a dash, for example.</li>
+                        </ul>
+                        <p><span class="kw">Example: list</span></p>
+                        <pre>KIND  NAME                 ROLE / SCOPE  GROUP  FINGERPRINT
+user  lead for line1       lead          line1  5b21c4
+user  operator2            operator      line1  9f03ae
+api   MES gate line1       read          line1  3c91b0
+api   Robot station line1  station       line1  a07d5e</pre>
+                        <p><span class="kw">If a key "does not work"</span></p>
+                        <table style="width:100%;border-collapse:collapse;margin:8px 0 12px;font-size:13px">
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">Login says "Invalid access key"</td>
+                                <td style="padding:4px 8px">Run <code>check</code> and type the key as the person types it. "Not a valid key" — a typing mistake or another key: compare the length and look-alike characters; if the key is lost, <code>rotate</code>.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap"><code>check</code> says it is an API key</td>
+                                <td style="padding:4px 8px"><code>apk_</code> keys work in the <code>X-Auth-Key</code> header only, not on the login page.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">Valid, but the person sees no recipes or results</td>
+                                <td style="padding:4px 8px">The group is wrong: <code>list</code> shows it. Revoke and issue again with the right group.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">"Too many attempts"</td>
+                                <td style="padding:4px 8px">Ten wrong keys in a minute from one address lock the login for two minutes for that address.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">"run this as the owner of the keys file"</td>
+                                <td style="padding:4px 8px">The command was started with sudo or as another user. Written that way, the file would be unreadable for the application and every login would fail — so it is refused.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">A change must be undone</td>
+                                <td style="padding:4px 8px">Copy the printed backup over <code>auth_keys.json</code> (<code>cp -p</code>). Keys issued after that copy disappear, revoked ones work again.</td>
+                            </tr>
+                        </table>
+                        <p><span class="kw">File format</span> (<code>auth_keys.json</code>, for reference — do not edit by hand)</p>
                         <pre>{
   "users": {
     "SECRET_KEY": {
@@ -1179,7 +1275,7 @@ curl -s "$HOST/api/v1/results"
   "api_keys": {
     "apk_SECRET_KEY": {
       "name": "Integration Name",
-      "scope": "read",
+      "scope": "read | station",
       "group": "group_name"
     }
   }
@@ -1370,16 +1466,11 @@ key = apk_...
                             A different settings file can be given as a second parameter:
                             <code>zi_check.py {0} D:\cfg\line2.ini</code>.</p>
                         <h4>API Key (administrator)</h4>
-                        <p>Add a read-only key to <code>auth_keys.json</code> on the server; no restart is needed.
-                            A key with a <code>group</code> sees only that group's inspections — use the group
-                            of the operators who inspect on this line.</p>
-                        <pre>"api_keys": {
-  "apk_LONG_RANDOM_STRING": {
-    "name": "MES gate, line 1",
-    "scope": "read",
-    "group": "line1"
-  }
-}</pre>
+                        <p>Issue a read-only key on the server; no restart is needed. A key with a group sees only
+                            that group's inspections — use the group of the operators who inspect on this line.</p>
+                        <pre>python3 zi_keys.py add-api "MES gate line1" --scope read --group line1</pre>
+                        <p>The key is shown once; put it into <code>zi_check.ini</code>. Replacing and revoking:
+                            section 12, "Managing keys".</p>
                         <h4>If Something Goes Wrong</h4>
                         <table style="width:100%;border-collapse:collapse;margin:8px 0 12px;font-size:13px">
                             <tr style="border-bottom:1px solid var(--border)">
@@ -1428,7 +1519,8 @@ key = apk_...
                             of a zone comes back in the answer to its photo. The saved result is an ordinary one:
                             it is in History, and the line system reads it with <code>zi_check.py</code> as any other.</p>
                         <p><span class="kw">Key.</span> Every request carries <code>X-Auth-Key</code> with a
-                            <em>station</em> key (issued by the administrator, bound to a group). A station key runs
+                            <em>station</em> key (issued by the administrator, bound to a group:
+                            <code>zi_keys.py add-api "Robot station line1" --scope station --group line1</code>, section 12). A station key runs
                             inspections in its group and reads results; it cannot open Recipe Studio or change anything else.
                             Photos go as form field <code>photo</code> (JPEG or PNG) — or are taken by a phone, see below.</p>
                         <p><span class="kw">The six requests</span></p>
@@ -2408,12 +2500,108 @@ curl -s "$HOST/api/v1/results"
                             группе:</p>
                         <p>-- Ключ с <code>"group": "line1"</code> читает результаты только этой группы.<br>
                             -- Ключ без группы читает все результаты.<br>
-                            -- Scope "read" ограничивает GET-запросами на /api/v1/* эндпоинты.</p>
+                            -- Scope "read" ограничивает GET-запросами на /api/v1/* эндпоинты.<br>
+                            -- Scope "station" добавляет запросы станции-робота (/api/v1/station/*).</p>
 
                         <p><span class="kw">Бейдж в хедере</span></p>
                         <p>В правом верхнем углу интерфейса отображаются имя, роль и группа текущего пользователя.</p>
 
-                        <p><span class="kw">Конфигурация</span></p>
+                        <h4>Управление ключами (администратор)</h4>
+                        <p>Ключи выдаются, заменяются и отзываются скриптом <code>zi_keys.py</code> на сервере.
+                            Страницы для этого в приложении нет намеренно: для управления ключами нужен доступ к серверу
+                            по SSH, одного ключа администратора недостаточно. Зайдите на сервер под пользователем, от
+                            которого работает приложение, и работайте в папке приложения, <strong>без sudo</strong>:</p>
+                        <pre>cd /opt/pcb-inspect
+
+python3 zi_keys.py list
+python3 zi_keys.py check
+python3 zi_keys.py add-user "operator4" --role operator --group line1
+python3 zi_keys.py add-user "lead for line3" --role lead --group line3
+python3 zi_keys.py add-api "MES gate line3" --scope read --group line3
+python3 zi_keys.py add-api "Robot station line3" --scope station --group line3
+python3 zi_keys.py rotate "operator2"
+python3 zi_keys.py revoke "operator2"</pre>
+                        <table style="width:100%;border-collapse:collapse;margin:8px 0 12px;font-size:13px">
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">list</td>
+                                <td style="padding:4px 8px">Все ключи: имя, роль или scope, группа и отпечаток. Сами ключи не показываются никогда.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">check</td>
+                                <td style="padding:4px 8px">Спрашивает ключ (ввод скрыт) и отвечает, чей он, или что такого ключа нет. С этого начинают, когда «ключ не работает».</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">add-user</td>
+                                <td style="padding:4px 8px">Ключ для человека. <code>--role admin | lead | operator</code>; <code>--group</code> обязательна для lead и operator и не допускается для admin.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">add-api</td>
+                                <td style="padding:4px 8px">Ключ для программы, префикс <code>apk_</code>. <code>--scope read</code> — только результаты (АСУТП, <code>zi_check.py</code>); <code>--scope station</code> — ещё и ведёт проверки (станция-робот). <code>--group ИМЯ</code> либо <code>--all-groups</code> для ключа, который видит все группы.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">rotate</td>
+                                <td style="padding:4px 8px">Новый ключ взамен старого; имя, роль и группа остаются. Для потерянного или утёкшего ключа. Старый ключ перестаёт работать сразу.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">revoke</td>
+                                <td style="padding:4px 8px">Удаляет ключ. Он перестаёт работать сразу: человек попадает на страницу входа, станция получает 401.</td>
+                            </tr>
+                        </table>
+                        <p><span class="kw">Правила</span></p>
+                        <ul>
+                            <li><strong>Ключ показывается один раз</strong> — при выдаче или замене. Показать его снова
+                                нельзя: потерянный ключ заменяют через <code>rotate</code>.</li>
+                            <li><strong>Запись называют по имени или отпечатку</strong>, никогда самим ключом: ключ в
+                                командной строке остаётся в истории оболочки. Отпечаток — шесть символов из
+                                <code>list</code>; он опознаёт ключ, войти по нему нельзя.</li>
+                            <li><strong>Изменения действуют сразу</strong>; приложение не перезапускается, идущие
+                                проверки не прерываются.</li>
+                            <li><strong>Прежний файл сохраняется</strong> перед каждым изменением:
+                                <code>~/backups/auth_keys-ДАТА-ВРЕМЯ-before-ДЕЙСТВИЕ.json</code>. Команда печатает
+                                путь. В этих копиях лежат ключи: папка должна быть закрытой.</li>
+                            <li><strong>Спрашивает перед действием</strong>: отзыв, замена, новый администратор, группа,
+                                которой раньше не было (обычно это опечатка), и ключ для всех групп подтверждаются
+                                вводом <code>yes</code>. <code>--yes</code> убирает вопрос, <code>--dry-run</code> всё
+                                проверяет и ничего не записывает.</li>
+                            <li><strong>Имена уникальны</strong>. Последнего администратора отозвать нельзя.</li>
+                            <li><strong>Ключи для людей</strong> — 16 букв и цифр без похожих символов
+                                <code>0 O 1 l I</code>. В ключах, выданных раньше вручную, они и другие знаки
+                                (например, дефис) встречаются.</li>
+                        </ul>
+                        <p><span class="kw">Пример: list</span></p>
+                        <pre>KIND  NAME                 ROLE / SCOPE  GROUP  FINGERPRINT
+user  lead for line1       lead          line1  5b21c4
+user  operator2            operator      line1  9f03ae
+api   MES gate line1       read          line1  3c91b0
+api   Robot station line1  station       line1  a07d5e</pre>
+                        <p><span class="kw">Если ключ «не работает»</span></p>
+                        <table style="width:100%;border-collapse:collapse;margin:8px 0 12px;font-size:13px">
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">При входе «Invalid access key»</td>
+                                <td style="padding:4px 8px">Запустите <code>check</code> и введите ключ так, как его вводит человек. «Not a valid key» — опечатка или другой ключ: сравните длину и похожие символы; если ключ потерян — <code>rotate</code>.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap"><code>check</code> отвечает, что это API-ключ</td>
+                                <td style="padding:4px 8px">Ключи <code>apk_</code> работают только в заголовке <code>X-Auth-Key</code>, на странице входа — нет.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">Ключ верный, но человек не видит рецепты или результаты</td>
+                                <td style="padding:4px 8px">Не та группа: её показывает <code>list</code>. Отзовите ключ и выдайте заново с нужной группой.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">«Too many attempts»</td>
+                                <td style="padding:4px 8px">Десять неверных ключей за минуту с одного адреса закрывают вход для этого адреса на две минуты.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">«run this as the owner of the keys file»</td>
+                                <td style="padding:4px 8px">Команда запущена через sudo или под другим пользователем. Записанный так файл приложение не смогло бы прочитать, и вход перестал бы работать у всех — поэтому отказ.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">Изменение нужно отменить</td>
+                                <td style="padding:4px 8px">Скопируйте напечатанную копию поверх <code>auth_keys.json</code> (<code>cp -p</code>). Ключи, выданные после этой копии, исчезнут, отозванные заработают снова.</td>
+                            </tr>
+                        </table>
+                        <p><span class="kw">Формат файла</span> (<code>auth_keys.json</code>, для справки — вручную не править)</p>
                         <pre>{
   "users": {
     "СЕКРЕТНЫЙ_КЛЮЧ": {
@@ -2425,7 +2613,7 @@ curl -s "$HOST/api/v1/results"
   "api_keys": {
     "apk_СЕКРЕТНЫЙ_КЛЮЧ": {
       "name": "Имя интеграции",
-      "scope": "read",
+      "scope": "read | station",
       "group": "имя_группы"
     }
   }
@@ -2616,16 +2804,12 @@ key = apk_...
                             Другой файл настроек можно передать вторым параметром:
                             <code>zi_check.py {0} D:\cfg\line2.ini</code>.</p>
                         <h4>API-ключ (администратор)</h4>
-                        <p>Добавьте ключ только для чтения в <code>auth_keys.json</code> на сервере; перезапуск
-                            не нужен. Ключ с полем <code>group</code> видит проверки только этой группы —
-                            укажите группу операторов, которые проверяют платы на этой линии.</p>
-                        <pre>"api_keys": {
-  "apk_LONG_RANDOM_STRING": {
-    "name": "MES gate, line 1",
-    "scope": "read",
-    "group": "line1"
-  }
-}</pre>
+                        <p>Выдайте на сервере ключ только для чтения; перезапуск не нужен. Ключ с группой видит
+                            проверки только этой группы — укажите группу операторов, которые проверяют платы на
+                            этой линии.</p>
+                        <pre>python3 zi_keys.py add-api "MES gate line1" --scope read --group line1</pre>
+                        <p>Ключ показывается один раз; запишите его в <code>zi_check.ini</code>. Замена и отзыв —
+                            раздел 12, «Управление ключами».</p>
                         <h4>Если что-то пошло не так</h4>
                         <table style="width:100%;border-collapse:collapse;margin:8px 0 12px;font-size:13px">
                             <tr style="border-bottom:1px solid var(--border)">
@@ -2674,7 +2858,8 @@ key = apk_...
                             по зоне приходит в ответе на её фото. Сохранённый результат — обычный: он есть в History,
                             и АСУТП читает его через <code>zi_check.py</code>, как любой другой.</p>
                         <p><span class="kw">Ключ.</span> В каждом запросе заголовок <code>X-Auth-Key</code> с ключом
-                            <em>станции</em> (выдаёт администратор, привязан к группе). Ключ станции ведёт проверки
+                            <em>станции</em> (выдаёт администратор, привязан к группе:
+                            <code>zi_keys.py add-api "Robot station line1" --scope station --group line1</code>, раздел 12). Ключ станции ведёт проверки
                             в своей группе и читает результаты; открыть Recipe Studio или что-либо изменить он не может.
                             Фото передаётся полем формы <code>photo</code> (JPEG или PNG) — или снимается телефоном, см. ниже.</p>
                         <p><span class="kw">Шесть запросов</span></p>

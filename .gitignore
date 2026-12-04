@@ -42,3 +42,4 @@ nohup.out
 # Line-system gate: local settings with an access key
 zi_check.ini
 zi_station.ini
+auth_keys.json.*

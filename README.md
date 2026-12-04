@@ -79,6 +79,7 @@ inspection_config.py   Inspection configuration defaults
 r2_storage.py          Cloudflare R2 storage client
 r2_config.json         R2 credentials (not in repo)
 auth_keys.json         User/API keys (not in repo)
+zi_keys.py             Issue, replace and revoke access keys (run on the server)
 gunicorn.conf.py       Gunicorn configuration
 static/                Frontend assets (JS, CSS)
 templates/             HTML templates (index, login, doc, mobile)
@@ -116,7 +117,7 @@ If the file is missing or wrong, the app logs the reason at startup and
 
 Sensitive files excluded from the repository:
 
-- `auth_keys.json` -- user keys, roles, groups, API keys
+- `auth_keys.json` -- user keys, roles, groups, API keys; changed with `zi_keys.py`, see /doc section 12
 - `r2_config.json` -- Cloudflare R2 credentials
 - `.env` -- environment variables
 

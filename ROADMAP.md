@@ -71,6 +71,8 @@ phone keeps one waiting request instead of polling. Frames are never stored.
 - Deterministic matching, cached reference features.
 - `run-deploy.sh`: copies only changed tracked files, never deletes, backs up,
   waits for the health check, can roll back.
+- `zi_keys.py` (on the server): list, issue, replace and revoke access keys;
+  backs up the keys file, replaces it in one step, shows a key once.
 
 ## Next
 
