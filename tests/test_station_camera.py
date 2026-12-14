@@ -67,7 +67,7 @@ class TestPairing:
         assert client.get(f"/api/mobile/{old}/cam").status_code == 404
         assert _frame(client, old, 1).status_code == 404
         assert client.get(f"/api/v1/station/camera/{old}", headers=KEY).get_json()["error"] == "camera_not_found"
-        assert client.get(f"/api/mobile/{new}/cam").get_json() == {"station": "cam-renew", "shot": 0}
+        assert client.get(f"/api/mobile/{new}/cam").get_json() == {"station": "cam-renew", "shot": 0, "max": None}
 
     def test_who_may_pair_and_shoot(self, client):
         token = _pair(client, "cam-keys").get_json()["token"]
@@ -137,6 +137,41 @@ class TestShot:
         assert st["online"] is True and st["shots"] == 1 and st["frame_size"] == [1920, 1080]
         # the frame went nowhere but to the station
         assert set(FAKE_R2) == in_r2 and set(p.name for p in app_module.UPLOAD_DIR.iterdir()) == on_disk
+
+    def test_a_smaller_frame_for_a_preview(self, flask_app, client):
+        import cv2
+        import numpy as np
+        token = _pair(client, "cam-small").get_json()["token"]
+        assert client.get(f"/api/mobile/{token}/cam").get_json() == {"station": "cam-small", "shot": 0, "max": None}
+        for bad in ("100", "5000", "big"):
+            r = client.post(f"/api/v1/station/camera/{token}/shot?max={bad}", headers=KEY)
+            assert r.status_code == 400 and r.get_json()["error"] == "bad_request"
+        full = cv2.imencode(".jpg", np.random.default_rng(2).integers(0, 255, (1080, 1920, 3), dtype=np.uint8))[1].tobytes()
+        # the phone is told the size; one that does not know of it (an old page) sends the full frame
+        t, box = _shot_in_thread(flask_app, token, path=f"/api/v1/station/camera/{token}/shot?max=640")
+        for _ in range(60):
+            d = client.get(f"/api/mobile/{token}/cam").get_json()
+            if d["shot"]:
+                break
+            time.sleep(0.05)
+        assert d["max"] == 640
+        assert _frame(client, token, d["shot"], data=full).status_code == 200
+        t.join(10)
+        got = cv2.imdecode(np.frombuffer(box["r"].data, np.uint8), cv2.IMREAD_COLOR)
+        assert box["r"].status_code == 200 and got.shape[:2] == (360, 640)
+        # a phone that did make it small: its frame goes through as it is
+        small = cv2.imencode(".jpg", np.full((360, 640, 3), 70, np.uint8))[1].tobytes()
+        t, box = _shot_in_thread(flask_app, token, path=f"/api/v1/station/camera/{token}/shot?max=640")
+        assert _frame(client, token, _phone_sees_shot(client, token), data=small).status_code == 200
+        t.join(10)
+        assert box["r"].data == small
+        # the next full shot is not made small
+        t, box = _shot_in_thread(flask_app, token)
+        seq = _phone_sees_shot(client, token)
+        assert client.get(f"/api/mobile/{token}/cam").get_json()["max"] is None
+        assert _frame(client, token, seq, data=full).status_code == 200
+        t.join(10)
+        assert box["r"].data == full
 
     def test_the_waiting_request_of_the_phone_is_woken(self, flask_app, client):
         token = _pair(client, "cam-wait").get_json()["token"]

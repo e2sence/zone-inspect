@@ -1246,6 +1246,15 @@ def _vis_calibrated(crop, nmap, t_ok, t_def, size=(256, 256)):
     return nn_b64(out), nn_b64(heat), len(contours)
 
 
+def _deviation_polys(nmap, t_ok, grid: int = 256) -> list:
+    """Outlines of the areas over the limit, as fractions of the zone picture:
+    plain lists, to draw them later on the photo the zone was found in."""
+    mask = cv2.resize((nmap > t_ok).astype(np.uint8) * 255, (grid, grid), interpolation=cv2.INTER_NEAREST)
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    return [[[round(float(x) / grid, 4), round(float(y) / grid, 4)] for x, y in c.reshape(-1, 2)]
+            for c in contours[:40]]
+
+
 def nn_b64(img):
     _, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])
     return base64.b64encode(buf.tobytes()).decode()
@@ -1354,6 +1363,10 @@ def _check_zone_calibrated(s: dict, photo, from_mobile: bool, photo_path,
         "photo_b64": photo_b64,
         "mode": "calibrated",
     }
+    if strict_zone and H is not None and expected_zone is not None:
+        # A station is told where its zone is in the frame even when the photo
+        # was not accepted: that is when it has to move the camera.
+        result["zone_quad"] = _zone_quad_in_photo(H, zones[expected_zone], ref_img.shape, photo.shape)
     if res is None:
         # Why no zone was checked — for the operator's hint and for diagnostics
         result["align"] = {k: v for k, v in (_info or {}).items()}
@@ -1421,6 +1434,7 @@ def _check_zone_calibrated(s: dict, photo, from_mobile: bool, photo_path,
             "photo_quad": _zone_quad_in_photo(H, zones[best], ref_img.shape, photo.shape),
             "zone_extracted_b64": nn_b64(cv2.resize(res["crop"], (vw, vh))),
             "zone_defects_b64": view_def,
+            "defect_polys": _deviation_polys(res["map"], res["t_ok"]),
             "score": result["best_score"], "photo_b64": photo_b64,
             "checked_at": _dt.now(_tz(_td(hours=8))).strftime("%Y-%m-%dT%H:%M:%S.%f"),
             "operator": s.get("station") or _check_auth() or s.get("operator", ""),
@@ -2672,6 +2686,22 @@ def api_v1_verdict():
 # asks, the server answers; a zone's verdict comes back in the answer to its
 # photo. Keys with scope "station" (auth_keys.json, api_keys) may use it.
 STATION_TTL = 3600             # an idle station session lives an hour
+# Version of the station API, in the X-Station-Api header of every station
+# answer and in "api" of session and state. 1 (no header): the six requests and
+# the phone camera. 2: pictures (image, zone_image), zone try, zone reference,
+# shot with max.
+STATION_API = 2
+STATION_IMAGE_SIDE = 1280      # px, long side of a picture given to a station
+STATION_IMAGE_BYTES = 300_000  # and its size at most
+STATION_IMAGES_KEEP = 20       # pictures a session keeps, newest
+STATION_IMAGE_TTL = 600.0      # seconds a picture can be fetched
+
+
+@app.after_request
+def _station_api_header(resp):
+    if request.path.startswith("/api/v1/station/"):
+        resp.headers["X-Station-Api"] = str(STATION_API)
+    return resp
 
 
 def _station_error(code: str, message: str, http: int):
@@ -2715,6 +2745,172 @@ def _station_zone_row(s, i: int) -> dict:
     return row
 
 
+def _station_jpeg(img, side: int = STATION_IMAGE_SIDE, limit: int = STATION_IMAGE_BYTES) -> bytes:
+    """The picture as a JPEG no longer than `side` and no heavier than `limit`."""
+    h, w = img.shape[:2]
+    if max(h, w) > side:
+        k = side / max(h, w)
+        img = cv2.resize(img, (max(1, round(w * k)), max(1, round(h * k))), interpolation=cv2.INTER_AREA)
+    for q in (82, 72, 62, 50, 38):
+        data = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, q])[1].tobytes()
+        if len(data) <= limit:
+            break
+    return data
+
+
+def _station_keep_image(s, sid: str, data: bytes) -> str:
+    """Keep a picture for the station to fetch; the answer carries its address.
+    Memory only: the newest few of the session, for a few minutes."""
+    with _station_images_lock:
+        kept = s.setdefault("_st_images", {})
+        s["_st_image_seq"] = i = s.get("_st_image_seq", 0) + 1
+        kept[i] = (data, time.time())
+        now = time.time()
+        for old in [k for k, (_, at) in kept.items() if now - at > STATION_IMAGE_TTL]:
+            del kept[old]
+        for old in sorted(kept)[:-STATION_IMAGES_KEEP]:
+            del kept[old]
+    return f"{_public_base_url()}/api/v1/station/{sid}/image/{i}.jpg"
+
+
+_station_images_lock = threading.Lock()
+
+
+def _station_frame_image(img, quad=None, status: str = "", polys=None) -> bytes:
+    """The frame a decision was made on, made small. With the zone outlined in
+    the colour of its status and the areas over the limit outlined in red."""
+    h, w = img.shape[:2]
+    if max(h, w) > STATION_IMAGE_SIDE:
+        k = STATION_IMAGE_SIDE / max(h, w)
+        img = cv2.resize(img, (max(1, round(w * k)), max(1, round(h * k))), interpolation=cv2.INTER_AREA)
+    else:
+        img = img.copy()
+    h, w = img.shape[:2]
+    if quad and len(quad) == 4:
+        pts = np.float32([[px * w, py * h] for px, py in quad])
+        t = max(2, round(max(h, w) / 400))
+        if polys:
+            try:
+                M = cv2.getPerspectiveTransform(np.float32([[0, 0], [1, 0], [1, 1], [0, 1]]), pts)
+                lines = [np.int32(cv2.perspectiveTransform(np.float32(p).reshape(-1, 1, 2), M))
+                         for p in polys if len(p) >= 3]
+                cv2.polylines(img, lines, True, (0, 0, 255), max(1, t - 1), cv2.LINE_AA)
+            except cv2.error:
+                pass
+        box = np.int32(pts).reshape(-1, 1, 2)
+        cv2.polylines(img, [box], True, (0, 0, 0), t + 4, cv2.LINE_AA)
+        cv2.polylines(img, [box], True, _MARK_COLOURS.get(status, (255, 255, 255)), t, cv2.LINE_AA)
+    return _station_jpeg(img)
+
+
+def _station_fit(data: dict, quad, n: int, shape):
+    """How the frame sits on zone n: where the zone is in the frame, how much
+    of it is there, how it is turned. None when nothing is known (a recipe
+    without calibration whose photo did not match)."""
+    calibrated = data.get("mode") == "calibrated"
+    if not quad:
+        if not calibrated:
+            return None
+        return {"aligned": False, "coverage": None, "center": None, "offset": None, "size": None,
+                "rotation_deg": None, "view_deviation_deg": None, "quad": None}
+    h, w = shape[:2]
+    q = np.float64(quad)
+    cx, cy = float(q[:, 0].mean()), float(q[:, 1].mean())
+    top = (q[1] - q[0]) * (w, h)                      # the zone's top edge, in pixels
+    scores = data.get("all_scores") or []
+    view = data.get("view_dev")
+    return {
+        "aligned": True,
+        "coverage": scores[n - 1] if calibrated and len(scores) >= n else None,
+        "center": [round(cx, 4), round(cy, 4)],
+        "offset": [round(cx - 0.5, 4), round(cy - 0.5, 4)],
+        "size": [round(float(q[:, 0].max() - q[:, 0].min()), 4),
+                 round(float(q[:, 1].max() - q[:, 1].min()), 4)],
+        "rotation_deg": round(float(np.degrees(np.arctan2(top[1], top[0]))), 1),
+        "view_deviation_deg": round(float(view), 1) if view is not None else None,
+        "quad": [[round(float(x), 4), round(float(y), 4)] for x, y in q],
+    }
+
+
+def _station_fit_size(s, img):
+    """A frame much larger than the reference is made smaller before a check."""
+    ref_h, ref_w = s["ref_img"].shape[:2]
+    h, w = img.shape[:2]
+    max_dim = max(ref_h, ref_w) * 2
+    if max(h, w) > max_dim:
+        k = max_dim / max(h, w)
+        img = cv2.resize(img, (int(w * k), int(h * k)))
+    return img
+
+
+def _station_check(s, sid: str, n: int, img, dry: bool):
+    """Check the picture as zone n: (data, info, None) or (None, None, error).
+    info is the zone's entry of the board. dry: the board in work is not
+    touched and nothing is saved — the check runs on a copy of the session
+    that has no board (so it can never reach a saved result either)."""
+    target, tmp = sid, None
+    if dry:
+        if NN_AVAILABLE and s.get("_ref_sift") is None:
+            s["_ref_sift"] = reference_sift(s["ref_img"])     # computed once, for the real session
+        shadow = dict(s)
+        shadow["checked"] = {}
+        for k in ("_saved_board", "_saved_at", "_retake", "_board", "serial", "serial_type",
+                  "_st_images"):
+            shadow.pop(k, None)
+        target = tmp = "try-" + secrets.token_hex(8)
+        sessions[tmp] = shadow
+    try:
+        with _check_slots:
+            out = _check_zone_impl(target, photo_img=img, expected_zone=n - 1, strict_zone=True)
+        info = sessions[target]["checked"].get(n - 1)
+    except Exception:
+        app.logger.exception("Station photo check failed")
+        return None, None, _station_error(
+            "check_failed", "The check failed on the server: send the photo again", 500)
+    finally:
+        if tmp:
+            sessions.pop(tmp, None)
+            _save_locks.pop(tmp, None)
+    resp, code = out if isinstance(out, tuple) else (out, 200)
+    data = resp.get_json()
+    if code != 200:
+        return None, None, _station_error("check_failed", data.get("error", "Check failed"), code)
+    return data, (info if data.get("matched") else None), None
+
+
+def _station_zone_answer(s, sid: str, n: int, img, data: dict, info, dry: bool) -> dict:
+    """The answer of zone/<n> and zone/<n>/try: the same fields from the same
+    check; try adds how the frame fits the zone."""
+    label = s["zones"][n - 1].get("label", "")
+    quad = (info or {}).get("photo_quad") or data.get("zone_quad")
+    out = {"zone": n, "label": label}
+    if info is None:
+        hint = _unmatched_hint(data, img)
+        if not dry:
+            _keep_unmatched(s, img, n - 1, data, hint)
+        out.update(status="not_matched",
+                   verdict=hint or "The photo does not show this zone as the reference does")
+        status = ""
+    else:
+        d, a = info.get("defect_info") or {}, info.get("anomaly") or {}
+        status = d.get("status")
+        known = a.get("presence")
+        subs = info.get("subzone_results") or []
+        out.update(status=status, verdict=d.get("verdict"), score=a.get("score"), limit=a.get("t_ok"),
+                   **({"known_defect": known} if known else {}),
+                   **({"subzones": [{"label": z.get("label", ""), "status": z.get("status")}
+                                    for z in subs]} if subs else {}))
+    if dry:
+        out["fit"] = _station_fit(data, quad, n, img.shape)
+    out["image"] = _station_keep_image(
+        s, sid, _station_frame_image(img, quad, status, (info or {}).get("defect_polys")))
+    if info and info.get("zone_defects_b64"):
+        out["zone_image"] = _station_keep_image(s, sid, base64.b64decode(info["zone_defects_b64"]))
+    if not dry:
+        out.update(_station_progress(s))
+    return out
+
+
 def _station_previous(s, serial: str) -> dict:
     """Earlier saved inspections of this serial that the session's group sees."""
     if not MONGO_AVAILABLE:
@@ -2736,6 +2932,7 @@ CAM_ONLINE_GAP = 3.0           # seconds without the phone asking → offline
 CAM_WAIT_MAX = 15.0            # the phone's waiting request is answered at least this often
 CAM_SHOT_DEFAULT, CAM_SHOT_MAX = 10.0, 20.0
 CAM_FRAME_KEEP = 30.0          # a frame nobody took is dropped after this
+CAM_MAX_SIDE = (320, 1920)     # what "max" of a shot may ask for
 _station_cams: dict[str, dict] = {}
 _station_cams_lock = threading.Lock()
 
@@ -2762,6 +2959,7 @@ def _cam_state(token: str) -> dict:
             st = _station_cams[token] = {
                 "want": 0, "have": 0, "frame": None, "frame_at": 0.0, "seen": 0.0,
                 "waiting": 0, "busy": False, "shots": 0, "last_shot": None, "size": None,
+                "max": None,
                 "cond": threading.Condition()}
         return st
 
@@ -2780,9 +2978,11 @@ def _cam_for_key(token: str):
     return e, _cam_state(token)
 
 
-def _camera_frame(token: str, timeout: float = CAM_SHOT_DEFAULT):
+def _camera_frame(token: str, timeout: float = CAM_SHOT_DEFAULT, max_side: int | None = None):
     """Ask the phone for a frame and wait for it: (jpeg bytes, seq). The one
-    place a frame is taken — the shot request and board/zone with camera=."""
+    place a frame is taken — the shot request and board/zone with camera=.
+    max_side: the phone is asked for a smaller frame (a preview: it comes
+    faster); a frame for inspection is always asked for in full."""
     e, st = _cam_for_key(token)
     cond = st["cond"]
     with cond:
@@ -2795,6 +2995,7 @@ def _camera_frame(token: str, timeout: float = CAM_SHOT_DEFAULT):
         st["busy"] = True
         st["want"] += 1
         seq = st["want"]
+        st["max"] = max_side
         st["frame"] = None
         cond.notify_all()                    # wake the phone's waiting request
         deadline = time.time() + timeout
@@ -2819,6 +3020,11 @@ def _camera_frame(token: str, timeout: float = CAM_SHOT_DEFAULT):
         with _MOBILE_TOKENS_LOCK:
             e["ts"] = time.time()
             _persist_mobile_tokens()
+    if max_side:
+        # A phone page opened before this was added still sends the full frame.
+        img = cv2.imdecode(np.frombuffer(frame, np.uint8), cv2.IMREAD_COLOR)
+        if img is not None and max(img.shape[:2]) > max_side:
+            frame = _station_jpeg(img, max_side)
     return frame, seq
 
 
@@ -2910,8 +3116,14 @@ def station_camera_shot(token):
     if err:
         return err
     timeout = request.values.get("timeout", type=float) or CAM_SHOT_DEFAULT
+    max_side = None
+    if request.values.get("max") not in (None, ""):
+        max_side = request.values.get("max", type=int)
+        if max_side is None or not CAM_MAX_SIDE[0] <= max_side <= CAM_MAX_SIDE[1]:
+            return _station_error(
+                "bad_request", f"max is the long side in pixels, {CAM_MAX_SIDE[0]}..{CAM_MAX_SIDE[1]}", 400)
     try:
-        frame, seq = _camera_frame(token, max(0.05, min(timeout, CAM_SHOT_MAX)))
+        frame, seq = _camera_frame(token, max(0.05, min(timeout, CAM_SHOT_MAX)), max_side)
     except _CamError as ex:
         return ex.response()
     return Response(frame, mimetype="image/jpeg", headers={"X-Shot-Seq": str(seq)})
@@ -2952,7 +3164,8 @@ def station_camera_poll(token):
         shot = st["want"] if st["want"] > st["have"] else 0
     if _mobile_tokens.get(token) is not e:          # the link was replaced meanwhile
         return jsonify({"error": "Invalid link"}), 404
-    return jsonify({"station": e.get("station", ""), "shot": shot})
+    return jsonify({"station": e.get("station", ""), "shot": shot,
+                    "max": st.get("max") if shot else None})
 
 
 @app.route("/api/mobile/<token>/cam/<int:seq>", methods=["POST"])
@@ -3064,6 +3277,7 @@ def station_open():
     s.update(station=station, operator=station, group=grp, _ttl=STATION_TTL,
              _board=None, _station_key=getattr(request, "auth_user", ""))
     return jsonify({
+        "api": STATION_API,
         "session": sid, "station": station,
         "recipe": {"id": meta["id"], "name": meta["name"],
                    "version": s["template_version"], "trial": s["template_trial"]},
@@ -3095,6 +3309,7 @@ def station_state(sid):
     seen = [(i.get("defect_info") or {}).get("status") for i in s["checked"].values()]
     seen = [x for x in seen if x in rank]
     return jsonify({
+        "api": STATION_API,
         "session": sid, "station": s["station"],
         "state": "board" if board else "idle",
         "serial": board["serial"] if board else None,
@@ -3133,13 +3348,14 @@ def station_board(sid):
     if err:
         return err
     codes = [c for c in detect_codes(img, quick=False) if c.get("data")]
+    image = _station_keep_image(s, sid, _station_frame_image(img))
     if not codes:
-        return _station_error("code_not_found",
-                              "No readable code in the photo: closer, sharper, less glare", 422)
+        return jsonify({"error": "code_not_found", "image": image,
+                        "message": "No readable code in the photo: closer, sharper, less glare"}), 422
     best, wrong = _serial_of_recipe(s, codes)
     if wrong:
         return jsonify({
-            "error": "wrong_board", "message": wrong,
+            "error": "wrong_board", "message": wrong, "image": image,
             "all_codes": [{"type": c["type"], "data": c["data"]} for c in codes]}), 422
     from datetime import datetime, timezone, timedelta
     s["serial"], s["serial_type"] = best["data"], best["type"]
@@ -3152,6 +3368,7 @@ def station_board(sid):
         "serial": best["data"], "type": best["type"],
         "all_codes": [{"type": c["type"], "data": c["data"]} for c in codes],
         "previous": _station_previous(s, best["data"]),
+        "image": image,
         **_station_progress(s),
     })
 
@@ -3173,40 +3390,62 @@ def station_zone(sid, n):
     img, err = _station_photo(s)
     if err:
         return err
-    ref_h, ref_w = s["ref_img"].shape[:2]
-    h, w = img.shape[:2]
-    max_dim = max(ref_h, ref_w) * 2
-    if max(h, w) > max_dim:
-        k = max_dim / max(h, w)
-        img = cv2.resize(img, (int(w * k), int(h * k)))
-    try:
-        with _check_slots:
-            out = _check_zone_impl(sid, photo_img=img, expected_zone=n - 1, strict_zone=True)
-    except Exception:
-        app.logger.exception("Station photo check failed")
-        return _station_error("check_failed", "The check failed on the server: send the photo again", 500)
-    resp, code = out if isinstance(out, tuple) else (out, 200)
-    data = resp.get_json()
-    if code != 200:
-        return _station_error("check_failed", data.get("error", "Check failed"), code)
-    label = s["zones"][n - 1].get("label", "")
-    if not data.get("matched"):
-        hint = _unmatched_hint(data, img)
-        _keep_unmatched(s, img, n - 1, data, hint)
-        return jsonify({"zone": n, "label": label, "status": "not_matched",
-                        "verdict": hint or "The photo does not show this zone as the reference does",
-                        **_station_progress(s)})
-    row = _station_zone_row(s, n - 1)
-    d = data.get("defect") or {}
-    known = (d.get("anomaly") or {}).get("presence")
-    return jsonify({
-        "zone": n, "label": label, "status": row["status"], "verdict": row.get("verdict"),
-        "score": row.get("score"), "limit": row.get("limit"),
-        **({"known_defect": known} if known else {}),
-        **({"subzones": [{"label": z.get("label", ""), "status": z.get("status")}
-                         for z in d["subzones"]]} if d.get("subzones") else {}),
-        **_station_progress(s),
-    })
+    img = _station_fit_size(s, img)
+    data, info, err = _station_check(s, sid, n, img, dry=False)
+    if err:
+        return err
+    return jsonify(_station_zone_answer(s, sid, n, img, data, info, dry=False))
+
+
+@app.route("/api/v1/station/<sid>/zone/<int:n>/try", methods=["POST"])
+def station_zone_try(sid, n):
+    """Does this frame show zone n as the recipe expects? The same check as
+    zone/<n>, and how the frame sits on the zone — but no board is needed and
+    nothing is written: for teaching the camera positions."""
+    err = _station_guard()
+    if err:
+        return err
+    s, err = _station_session(sid)
+    if err:
+        return err
+    if not 1 <= n <= len(s["zones"]):
+        return _station_error("zone_not_found", f"The recipe has zones 1..{len(s['zones'])}", 404)
+    img, err = _station_photo(s)
+    if err:
+        return err
+    img = _station_fit_size(s, img)
+    data, info, err = _station_check(s, sid, n, img, dry=True)
+    if err:
+        return err
+    return jsonify(_station_zone_answer(s, sid, n, img, data, info, dry=True))
+
+
+@app.route("/api/v1/station/<sid>/zone/<int:n>/reference.jpg")
+def station_zone_reference(sid, n):
+    """Zone n cut out of the reference: what the zone picture is compared to."""
+    s, err = _station_session(sid)
+    if err:
+        return err
+    if not 1 <= n <= len(s["zones"]):
+        return _station_error("zone_not_found", f"The recipe has zones 1..{len(s['zones'])}", 404)
+    crop = _crop_zone(s["ref_img"], s["zones"][n - 1])
+    if crop.size == 0:
+        return _station_error("zone_not_found", "This zone lies outside the reference", 404)
+    return Response(_station_jpeg(crop), mimetype="image/jpeg")
+
+
+@app.route("/api/v1/station/<sid>/image/<int:i>.jpg")
+def station_image(sid, i):
+    """A picture named in an answer of this session (image, zone_image)."""
+    s, err = _station_session(sid)
+    if err:
+        return err
+    hit = (s.get("_st_images") or {}).get(i)
+    if not hit or time.time() - hit[1] > STATION_IMAGE_TTL:
+        return _station_error(
+            "image_gone", "This picture is no longer kept: the session keeps its newest "
+            f"{STATION_IMAGES_KEEP} for {int(STATION_IMAGE_TTL // 60)} minutes", 404)
+    return Response(hit[0], mimetype="image/jpeg")
 
 
 @app.route("/api/v1/station/<sid>/finish", methods=["POST"])
