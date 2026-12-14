@@ -1614,6 +1614,14 @@ POST /api/v1/station/{session}/abort
                                 <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">422 bad_photo</td>
                                 <td style="padding:4px 8px">The file is not an image.</td>
                             </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">404 image_gone</td>
+                                <td style="padding:4px 8px">The picture is no longer kept (newest 20 of the session, 10 minutes).</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">400 bad_request</td>
+                                <td style="padding:4px 8px">A field is missing or wrong, for example <code>max</code> of a shot outside 320–1920.</td>
+                            </tr>
                         </table>
                         <p><span class="kw">Ready-made client.</span> <code>integrations/station/zi_station.py</code>
                             (Python 3.7+, standard library only, runs on a Raspberry Pi) wraps the six requests and
@@ -1621,6 +1629,86 @@ POST /api/v1/station/{session}/abort
                             <code>zi_station.ini</code> next to it (<code>url</code>, <code>key</code>,
                             <code>recipe</code>, <code>station</code>). Dry run without a robot, on photos from a folder
                             (<code>serial.jpg</code>, <code>zone_1.jpg</code>, ...): <code>python3 zi_station.py photos/</code>.</p>
+                        <h4>Pictures and teaching the camera positions (API 2)</h4>
+                        <p><span class="kw">Version.</span> Every answer of <code>/api/v1/station/</code> has the header
+                            <code>X-Station-Api: 2</code>; the session and state answers have <code>"api": 2</code>.
+                            No header — an older server (version 1: no pictures, no try).</p>
+                        <pre>POST /api/v1/station/{session}/zone/3/try    camera=&lt;token&gt;  or  photo=&lt;JPEG&gt;
+  ← {"zone": 3, "label": "C1", "status": "ok",
+     "verdict": "OK ...", "score": 1.42, "limit": 2.57,
+     "fit": {"aligned": true, "coverage": 0.97,
+             "center": [0.52, 0.47], "offset": [0.02, -0.03], "size": [0.61, 0.44],
+             "rotation_deg": -1.8, "view_deviation_deg": 4.0,
+             "quad": [[0.21, 0.25], [0.82, 0.24], [0.83, 0.69], [0.22, 0.70]]},
+     "image": ".../api/v1/station/{session}/image/17.jpg",
+     "zone_image": ".../api/v1/station/{session}/image/18.jpg"}
+
+GET  /api/v1/station/{session}/zone/3/reference.jpg   ← JPEG, zone 3 cut out of the reference
+GET  /api/v1/station/{session}/image/17.jpg           ← JPEG named in an answer
+POST /api/v1/station/camera/{token}/shot?max=1280     ← JPEG, a small frame from the phone</pre>
+                        <p><span class="kw">Pictures in the answers.</span> <code>board</code> answers with
+                            <code>image</code> — the frame the code was looked for in, also when it is refused
+                            (<code>code_not_found</code>, <code>wrong_board</code>). <code>zone/{n}</code> answers with
+                            <code>image</code> — the frame with the zone outlined in the colour of its status and the
+                            areas over the limit outlined in red — and <code>zone_image</code>: the zone cut out of
+                            the frame and laid as the reference is, with the same marks. <code>zone_image</code> and
+                            <code>reference.jpg</code> of the zone show the same thing side by side. A frame that did
+                            not match has <code>image</code> only.</p>
+                        <ul>
+                            <li><strong>Fetched by key</strong>: a GET with the same <code>X-Auth-Key</code>; no cookie,
+                                nothing secret in the address. Use the address from the answer as it is.</li>
+                            <li><strong>Small</strong>: JPEG, long side up to 1280, up to 300 KB.</li>
+                            <li><strong>Kept for a while</strong>: the newest 20 pictures of the session, 10 minutes
+                                each, in memory only. After that <code>404 image_gone</code>.</li>
+                        </ul>
+                        <p><span class="kw">Try.</span> <code>zone/{n}/try</code> is the same check as
+                            <code>zone/{n}</code> with the same <code>status</code> (<code>not_matched</code> too), but
+                            <strong>no board is needed and nothing is written</strong>: not to a board in work, not to
+                            a saved result, not to storage. It is for teaching the points of the program: move the
+                            camera, try, read <code>fit</code>, correct. The frame is taken in full, as in a real
+                            check.</p>
+                        <p><code>fit</code> says how the frame sits on the zone. Coordinates are fractions of the
+                            frame: x to the right, y down.</p>
+                        <table style="width:100%;border-collapse:collapse;margin:8px 0 12px;font-size:13px">
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">aligned</td>
+                                <td style="padding:4px 8px">The board was found in the frame. When <code>false</code>, the other fields are <code>null</code>.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">coverage</td>
+                                <td style="padding:4px 8px">The share of the zone that is in the frame, 0–1.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">center, offset</td>
+                                <td style="padding:4px 8px">The centre of the zone in the frame, and the same minus the centre of the frame: <code>[0.02, -0.03]</code> — the zone is to the right of and above the centre.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">size</td>
+                                <td style="padding:4px 8px">Width and height of the zone as shares of the frame.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">rotation_deg</td>
+                                <td style="padding:4px 8px">How the zone is turned in the frame against the reference, clockwise is plus.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">view_deviation_deg</td>
+                                <td style="padding:4px 8px">How far the viewpoint is from the recipe's samples. <code>null</code> when the frame did not match or the recipe has no calibration.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">quad</td>
+                                <td style="padding:4px 8px">The four corners of the zone in the frame, clockwise from the reference's top left.</td>
+                            </tr>
+                        </table>
+                        <p><code>fit</code> is <code>null</code> for a recipe without calibration whose frame did not match.</p>
+                        <p><span class="kw">A small frame.</span> <code>shot</code> with <code>max</code> (long side,
+                            320–1920) asks the phone for a smaller frame: it comes faster and suits a preview button.
+                            Without <code>max</code> the frame is full. A small frame is for looking only — never for
+                            samples; <code>try</code>, <code>board</code> and <code>zone</code> always take the full
+                            frame. The phone's camera page must be opened again after the server is updated.</p>
+                        <p>In <code>zi_station.py</code>: <code>st.api</code>, <code>st.try_zone(n)</code>,
+                            <code>st.zone_reference(n)</code>, <code>st.image(url)</code>,
+                            <code>st.shot(max_side=1280)</code>; a refused request keeps its whole answer in
+                            <code>StationError.data</code>.</p>
                         <h4>Phone as the station camera</h4>
                         <p>A station without its own camera can use a phone. The phone opens a page
                             (<code>/mobile/station</code>, from a QR code), and from then on takes a picture every time
@@ -2953,6 +3041,14 @@ POST /api/v1/station/{session}/abort
                                 <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">422 bad_photo</td>
                                 <td style="padding:4px 8px">Файл не является изображением.</td>
                             </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">404 image_gone</td>
+                                <td style="padding:4px 8px">Картинка больше не хранится (20 последних в сессии, 10 минут).</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">400 bad_request</td>
+                                <td style="padding:4px 8px">Поле пропущено или неверно, например <code>max</code> кадра вне 320–1920.</td>
+                            </tr>
                         </table>
                         <p><span class="kw">Готовый клиент.</span> <code>integrations/station/zi_station.py</code>
                             (Python 3.7+, только стандартная библиотека, работает на Raspberry Pi) оборачивает шесть
@@ -2960,6 +3056,85 @@ POST /api/v1/station/{session}/abort
                             в <code>zi_station.ini</code> рядом с ним (<code>url</code>, <code>key</code>,
                             <code>recipe</code>, <code>station</code>). Пробный прогон без робота, на фото из папки
                             (<code>serial.jpg</code>, <code>zone_1.jpg</code>, ...): <code>python3 zi_station.py photos/</code>.</p>
+                        <h4>Картинки и обучение точек камеры (API 2)</h4>
+                        <p><span class="kw">Версия.</span> В каждом ответе <code>/api/v1/station/</code> есть заголовок
+                            <code>X-Station-Api: 2</code>; в ответах на открытие сессии и состояние — <code>"api": 2</code>.
+                            Заголовка нет — сервер старый (версия 1: без картинок и без примерки).</p>
+                        <pre>POST /api/v1/station/{session}/zone/3/try    camera=&lt;token&gt;  или  photo=&lt;JPEG&gt;
+  ← {"zone": 3, "label": "C1", "status": "ok",
+     "verdict": "OK ...", "score": 1.42, "limit": 2.57,
+     "fit": {"aligned": true, "coverage": 0.97,
+             "center": [0.52, 0.47], "offset": [0.02, -0.03], "size": [0.61, 0.44],
+             "rotation_deg": -1.8, "view_deviation_deg": 4.0,
+             "quad": [[0.21, 0.25], [0.82, 0.24], [0.83, 0.69], [0.22, 0.70]]},
+     "image": ".../api/v1/station/{session}/image/17.jpg",
+     "zone_image": ".../api/v1/station/{session}/image/18.jpg"}
+
+GET  /api/v1/station/{session}/zone/3/reference.jpg   ← JPEG, зона 3, вырезанная из эталона
+GET  /api/v1/station/{session}/image/17.jpg           ← JPEG из ответа
+POST /api/v1/station/camera/{token}/shot?max=1280     ← JPEG, уменьшенный кадр с телефона</pre>
+                        <p><span class="kw">Картинки в ответах.</span> <code>board</code> отвечает полем
+                            <code>image</code> — кадр, в котором искали код; оно есть и при отказе
+                            (<code>code_not_found</code>, <code>wrong_board</code>). <code>zone/{n}</code> отвечает
+                            полем <code>image</code> — кадр с рамкой зоны в цвет статуса и красными контурами областей
+                            сверх предела — и полем <code>zone_image</code>: зона, вырезанная из кадра и уложенная так
+                            же, как эталон, с теми же отметками. <code>zone_image</code> и <code>reference.jpg</code>
+                            зоны показывают одно и то же рядом. У несовпавшего кадра есть только <code>image</code>.</p>
+                        <ul>
+                            <li><strong>Забираются по ключу</strong>: GET с тем же <code>X-Auth-Key</code>; без cookie,
+                                в адресе нет ничего секретного. Адрес берите из ответа целиком.</li>
+                            <li><strong>Небольшие</strong>: JPEG, длинная сторона до 1280, до 300 КБ.</li>
+                            <li><strong>Хранятся недолго</strong>: 20 последних картинок сессии, каждая 10 минут,
+                                только в памяти. Потом — <code>404 image_gone</code>.</li>
+                        </ul>
+                        <p><span class="kw">Примерка.</span> <code>zone/{n}/try</code> — та же проверка, что
+                            <code>zone/{n}</code>, с тем же <code>status</code> (включая <code>not_matched</code>), но
+                            <strong>плата не нужна и ничего не записывается</strong>: ни в плату в работе, ни в
+                            сохранённый результат, ни в хранилище. Она нужна для обучения точек программы: подвинуть
+                            камеру, примерить, прочитать <code>fit</code>, поправить. Кадр снимается полный, как при
+                            настоящей проверке.</p>
+                        <p><code>fit</code> говорит, как кадр лёг на зону. Координаты — доли кадра: x вправо, y вниз.</p>
+                        <table style="width:100%;border-collapse:collapse;margin:8px 0 12px;font-size:13px">
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">aligned</td>
+                                <td style="padding:4px 8px">Плата найдена в кадре. При <code>false</code> остальные поля — <code>null</code>.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">coverage</td>
+                                <td style="padding:4px 8px">Какая доля зоны попала в кадр, 0–1.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">center, offset</td>
+                                <td style="padding:4px 8px">Центр зоны в кадре и он же минус центр кадра: <code>[0.02, -0.03]</code> — зона правее и выше центра.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">size</td>
+                                <td style="padding:4px 8px">Ширина и высота зоны в долях кадра.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">rotation_deg</td>
+                                <td style="padding:4px 8px">Поворот зоны в кадре относительно эталона, по часовой стрелке — плюс.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">view_deviation_deg</td>
+                                <td style="padding:4px 8px">Насколько ракурс отличается от образцов рецепта. <code>null</code>, если кадр не совпал или рецепт без калибровки.</td>
+                            </tr>
+                            <tr style="border-bottom:1px solid var(--border)">
+                                <td style="padding:4px 8px;color:var(--accent);white-space:nowrap">quad</td>
+                                <td style="padding:4px 8px">Четыре угла зоны в кадре, по часовой стрелке от левого верхнего угла эталона.</td>
+                            </tr>
+                        </table>
+                        <p><code>fit</code> равен <code>null</code> у рецепта без калибровки, если кадр не совпал.</p>
+                        <p><span class="kw">Уменьшенный кадр.</span> <code>shot</code> с <code>max</code> (длинная
+                            сторона, 320–1920) просит у телефона кадр поменьше: он приходит быстрее и годится для кнопки
+                            «Кадр». Без <code>max</code> кадр полный. Уменьшенный кадр — только чтобы посмотреть, для
+                            образцов он не годится; <code>try</code>, <code>board</code> и <code>zone</code> всегда
+                            берут полный кадр. После обновления сервера страницу камеры на телефоне нужно открыть
+                            заново.</p>
+                        <p>В <code>zi_station.py</code>: <code>st.api</code>, <code>st.try_zone(n)</code>,
+                            <code>st.zone_reference(n)</code>, <code>st.image(url)</code>,
+                            <code>st.shot(max_side=1280)</code>; у отказа весь ответ лежит в
+                            <code>StationError.data</code>.</p>
                         <h4>Телефон как камера станции</h4>
                         <p>Станция без собственной камеры может использовать телефон. Телефон открывает страницу
                             (<code>/mobile/station</code>, по QR-коду) и дальше снимает кадр каждый раз, когда станция

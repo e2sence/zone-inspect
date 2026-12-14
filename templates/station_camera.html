@@ -118,17 +118,20 @@
         }
 
         // The whole frame of the video track at its own size (not the visible, cropped part)
-        function grab() {
+        // max: the station asked for a smaller frame (a preview) — it is sent faster
+        function grab(max) {
             const c = document.createElement('canvas');
-            c.width = video.videoWidth; c.height = video.videoHeight;
-            c.getContext('2d').drawImage(video, 0, 0);
-            return new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
+            const vw = video.videoWidth, vh = video.videoHeight;
+            const k = max ? Math.min(1, max / Math.max(vw, vh)) : 1;
+            c.width = Math.round(vw * k); c.height = Math.round(vh * k);
+            c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+            return new Promise(r => c.toBlob(r, 'image/jpeg', k < 1 ? 0.8 : 0.92));
         }
 
-        async function shoot(seq) {
+        async function shoot(seq, max) {
             if (seq === lastSeq) return;            // never the same number twice
             lastSeq = seq;
-            const blob = await grab();
+            const blob = await grab(max);
             if (!blob) return;
             const fd = new FormData();
             fd.append('photo', blob, 'frame.jpg');
@@ -165,7 +168,7 @@
                     const d = await r.json();
                     $('station').textContent = d.station || '—';
                     status('online', 'ok');
-                    if (d.shot) await shoot(d.shot);
+                    if (d.shot) await shoot(d.shot, d.max);
                 } catch (e) {
                     status('no connection', 'bad');
                     await sleep(1500);

@@ -65,6 +65,11 @@ A phone can be the station's camera: it opens `/mobile/station` from a QR code
 and takes a frame whenever the station asks (`/api/v1/station/camera/...`); with
 `camera=<token>` board and zone requests take the frame from it themselves. The
 phone keeps one waiting request instead of polling. Frames are never stored.
+API 2 (`X-Station-Api`): the answers carry pictures of what was shot (`image`,
+`zone_image`, fetched by key, kept for minutes in memory), `zone/<n>/try`
+checks a frame against a zone without a board and says how it sits on it
+(`fit`) — for teaching the camera positions — and `shot?max=` gives a small
+frame for a preview.
 
 ### Production
 - Several stations at once: 8 web threads, at most 2 zone checks at a time.

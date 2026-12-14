@@ -47,7 +47,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-CLIENT_VERSION = "2"
+CLIENT_VERSION = "3"
 
 
 class StationError(Exception):
@@ -68,6 +68,7 @@ class Station:
         self.zones = []
         self.info = {}
         self.cam = None                  # token of the paired phone, after camera()
+        self.api = 1                     # version of the station API on the server, after open()
         self.open()
 
     # --- transport ---------------------------------------------------------
@@ -86,7 +87,9 @@ class Station:
                 d = json.loads(e.read().decode("utf-8"))
             except ValueError:
                 d = {}
-            raise StationError(e.code, d.get("error", "http_%s" % e.code), d.get("message", ""))
+            err = StationError(e.code, d.get("error", "http_%s" % e.code), d.get("message", ""))
+            err.data = d                 # the whole answer: a refused board photo has "image"
+            raise err
 
     def _call(self, method, path, body=None, ctype=None, raw=False):
         """A network failure is retried: every request is safe to repeat (a zone
@@ -119,6 +122,7 @@ class Station:
         body = json.dumps({"recipe": self.recipe, "station": self.station}).encode()
         self.info = self._call("POST", "/api/v1/station/session", body, "application/json")
         self.session, self.zones = self.info["session"], self.info["zones"]
+        self.api = self.info.get("api", 1)     # 2: pictures, try_zone, zone_reference, shot(max_side)
         return self.info
 
     def _picture(self, jpeg):
@@ -145,6 +149,26 @@ class Station:
     def zone(self, n, jpeg=None):
         return self._call("POST", "/api/v1/station/%s/zone/%d" % (self.session, n), *self._picture(jpeg))
 
+    # --- pictures and teaching the camera positions (API 2) -----------------
+    def try_zone(self, n, jpeg=None):
+        """Does the frame show zone n as the recipe expects? The same check as
+        zone(), plus "fit" — where the zone is in the frame — and nothing is
+        written: no board is needed. For teaching the camera positions."""
+        return self._call("POST", "/api/v1/station/%s/zone/%d/try" % (self.session, n),
+                          *self._picture(jpeg))
+
+    def zone_reference(self, n):
+        """Zone n cut out of the reference, a JPEG."""
+        return self._call("GET", "/api/v1/station/%s/zone/%d/reference.jpg" % (self.session, n),
+                          raw=True)
+
+    def image(self, url):
+        """The JPEG behind "image" / "zone_image" of an answer. The server keeps
+        the newest 20 pictures of the session for 10 minutes."""
+        if not url.startswith(self.url + "/"):
+            raise ValueError("not a picture of this server: " + url)
+        return self._call("GET", url[len(self.url):], raw=True)
+
     # --- the phone as the station's camera ---------------------------------
     def camera(self, new=False):
         """Pair a phone: answers with its link ("url"), the QR code ("qr", rows
@@ -158,10 +182,13 @@ class Station:
     def camera_status(self):
         return self._call("GET", "/api/v1/station/camera/%s" % self.cam)
 
-    def shot(self, timeout=10):
-        """A JPEG taken by the paired phone right now."""
-        return self._call("POST", "/api/v1/station/camera/%s/shot?timeout=%s" % (self.cam, timeout),
-                          raw=True)
+    def shot(self, timeout=10, max_side=None):
+        """A JPEG taken by the paired phone right now. max_side (320..1920, API
+        2): a smaller frame that comes faster — for a preview, not for samples."""
+        path = "/api/v1/station/camera/%s/shot?timeout=%s" % (self.cam, timeout)
+        if max_side:
+            path += "&max=%d" % max_side
+        return self._call("POST", path, raw=True)
 
     def finish(self):
         return self._call("POST", "/api/v1/station/%s/finish" % self.session)
